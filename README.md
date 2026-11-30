@@ -100,7 +100,62 @@ Desktop installers are attached to each [release](https://github.com/Awu05/strea
 
 ### Self-hosted web app (Docker)
 
-Run Streambert on a server and use it from any browser, phone or TV. Images for `linux/amd64` and `linux/arm64` are published to `ghcr.io/awu05/streambert` with each release. See the [Docker guide](docker/README.md).
+Run Streambert on a server and use it from any browser, phone or TV. Images for `linux/amd64` and `linux/arm64` are published to `ghcr.io/awu05/streambert` with each release. You need [Docker](https://docs.docker.com/get-docker/) with Docker Compose.
+
+**1. Get the compose file and settings template.** Clone this repository, or download [`docker-compose.yml`](docker-compose.yml) and [`.env.example`](.env.example) into a folder of their own.
+
+**2. Create your settings.** Copy the template and set a password:
+```bash
+cp .env.example .env
+# edit .env and set STREAMBERT_PASSWORD
+```
+
+**3. Start it:**
+```bash
+docker compose pull      # the published image
+docker compose up -d     # or `docker compose up -d --build` to build from source
+```
+
+**4. Sign in.** Open `http://<server-ip>:8080`, sign in with your password, choose a profile, and enter your TMDB read access token when asked ([guide](tmdb-tutorial.md)). For access away from home, use Tailscale or a reverse proxy with HTTPS, and keep the port off the public internet.
+
+To update, run `docker compose pull && docker compose up -d`. Your data stays in `./config`.
+
+#### Environment variables
+
+Set these in `.env`, then run `docker compose up -d` again to apply them.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `STREAMBERT_PASSWORD` | **Required** | The password you sign in with. Changing it signs every device out. |
+| `STREAMBERT_WEB_PORT` | `8080` | Port on the host for `http://<server>:<port>`. |
+| `STREAMBERT_MAX_HIDDEN_PAGES` | `2` | How many streams can be looked up at once; more requests wait their turn. `2` suits a Raspberry Pi; raise it on a bigger server. |
+| `STREAMBERT_LOW_RAM` | `1` | `1` limits memory use. Set `0` if you raise `STREAMBERT_MAX_HIDDEN_PAGES` above `2`. |
+| `STREAMBERT_RESET_MAIN_PIN` | `0` | Set to `1` for one start to remove a forgotten main-profile PIN, then remove it again. |
+| `PUID` / `PGID` | `1000` | User and group that own `./config` and `./downloads` on the host (`id -u`, `id -g`). |
+| `TZ` | `Etc/UTC` | Server time zone, e.g. `Europe/Berlin`. |
+
+| Folder on the host | In the container | Holds |
+| --- | --- | --- |
+| `./config` | `/config` | Profiles, libraries, watch history, credentials and app data. |
+| `./downloads` | `/config/Downloads` | Downloads. The downloader and ffmpeg are included in the image. |
+
+<details>
+<summary>Without Docker Compose</summary>
+
+```bash
+docker run -d --name streambert --restart unless-stopped \
+  --shm-size=1g \
+  -p 8080:8080 \
+  -e STREAMBERT_PASSWORD='choose-a-password' \
+  -e PUID="$(id -u)" -e PGID="$(id -g)" -e TZ=Etc/UTC \
+  -v "$PWD/config:/config" \
+  -v "$PWD/downloads:/config/Downloads" \
+  ghcr.io/awu05/streambert:latest
+```
+`--shm-size=1g` is required: the server runs Chromium, which needs more shared memory than Docker's default.
+</details>
+
+Profiles, playback on phones and TVs, Raspberry Pi notes and building the image yourself are covered in the [Docker guide](docker/README.md).
 
 ### Android / Android TV
 
@@ -219,8 +274,10 @@ This application is provided "as is" for educational purposes. The developer:
 
 ```
 Project Root
-├── main.js, preload.js      Electron main process and preload bridge
+├── index.js                 Electron main process (also the web app's server)
+├── preload.js, popout-preload.js   Preload bridges
 ├── index.html, vite.config.js
+├── Dockerfile, docker-compose.yml, .env.example   Docker image and its settings
 ├── public/                  Icons and logo
 ├── screenshots/             README and guide images
 ├── docker/                  Docker guide and container files
