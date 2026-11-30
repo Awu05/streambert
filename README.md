@@ -10,9 +10,10 @@ Stream and download any Movie, TV Series or Anime in the World. Zero Ads and Tra
 
 Streambert runs as a desktop app on Windows, macOS and Linux, as a self-hosted web app (Docker) that you use from any browser, phone or TV, and as an Android and Android TV app that connects to that web app.
 
+**[Installation](#installation)** · [Windows](#windows) · [macOS](#macos) · [Linux](#linux-manual-deb--rpm--appimage--pacman) · [Docker](#self-hosted-web-app-docker) · [Android](#android--android-tv) · [Requirements](#requirements) · [Build from source](#building-from-source)
+
 ![Logo](public/logo.svg)
 
-[Installation](#requirements)
 
 ## Why Streambert?
 - 🎦 **Streaming:** Stream any Movie, Anime or TV Series from around the World.
