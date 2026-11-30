@@ -38,7 +38,7 @@ Streambert runs as a desktop app on Windows, macOS and Linux, as a self-hosted w
 
 ---
 ## Streaming
-The App gets video streams from different hosters/aggregators. The built-in list (VidSrc, Vidfast, Vidlove, Aether, Vidrift, Vidnest, DeVideoSrc, Frembed, KinoHub, Vidy, Embedwave, Viduki, MoviesAPI and HiAnime) is in [sources.js](src/shared/sources.js).
+The App gets video streams from third-party hosters/aggregators. It comes with a built-in list of sources, and you decide which ones it uses.
 
 In **Settings → Sources** you can reorder, edit, add and delete sources, test one or all of them against sample titles, and export or import the list. The web app finds each source's stream (HLS, MP4 or DASH) and plays it in its own player, without the provider's page.
 
@@ -80,7 +80,7 @@ In the web app, downloads belong to the profile that started them, and watched d
 ---
 
 ## Anime
-The App checks whether a Movie or Series is an Anime (animation from Japan). For anime, it uses [AniList](https://anilist.co/) to match TMDB's seasons and episodes to the way the anime is actually released, and plays it from the HiAnime source, with its subtitles and a dub option (the scraping method follows [ani-cli](https://github.com/pystardust/ani-cli)). Anime can be downloaded like any other content.
+The App checks whether a Movie or Series is an Anime (animation from Japan). For anime, it uses [AniList](https://anilist.co/) to match TMDB's seasons and episodes to the way the anime is actually released, and plays it from an anime source, with subtitles and a dub option. Anime can be downloaded like any other content.
 
 ---
 
@@ -231,7 +231,7 @@ Project Root
     ├── App.jsx, main.jsx
     ├── components/          UI pieces: players, carousels, search, dialogs, settings
     ├── pages/               Home, Movie, TV, Library, Downloads, Settings
-    ├── ipc/                 Desktop features: downloads, player, stream proxy, HiAnime, subtitles
+    ├── ipc/                 Desktop features: downloads, player, stream proxy, anime, subtitles
     ├── server/              Web app server: sign-in, profiles, stream resolving, files, downloads
     ├── web/                 Browser-side code for the web app and Android app
     ├── shared/              Code used by both, such as the streaming source list
