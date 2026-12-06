@@ -75,7 +75,7 @@ body.tv-remote .web-player :focus-visible { outline-width: 5px; }
 .web-player-seek input:disabled { cursor: default; }
 .web-player-seek input:disabled::-webkit-slider-thumb { background: var(--text3); box-shadow: none; }
 .web-player-seek input:disabled::-moz-range-thumb { background: var(--text3); box-shadow: none; }
-.web-player-buffered-amount { flex: none; color: var(--text3); font-size: 12px; white-space: nowrap; }
+.web-player-buffered-amount { min-height: 1rem; color: var(--text3); font-size: 12px; text-align: right; }
 
 .web-player-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; min-height: 64px; }
 .web-player-actions { display: flex; align-items: center; gap: .25rem; }

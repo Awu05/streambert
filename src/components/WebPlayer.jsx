@@ -131,6 +131,7 @@ function Player({
   const optionsButton = useRef(null);
   const hls = useRef(null);
   const dash = useRef(null);
+  const dashFixedHeight = useRef(0);
   const callbacks = useRef({});
   callbacks.current = { onProgress, onEnded, onError, t };
   const resume = useRef(startAt);
@@ -246,8 +247,9 @@ function Player({
     const video = videoRef.current;
     let cancelled = false;
     let native = kind !== "hls" && kind !== "dash";
-    // Read once per stream: a changed preference applies to the next playback.
     const preferredHeight = preferredQualityHeight(storage.get(STORAGE_KEYS.PREFERRED_QUALITY));
+    const fixedQuality = preferredHeight > 0 && storage.get(STORAGE_KEYS.FIXED_QUALITY) === true;
+    dashFixedHeight.current = fixedQuality ? preferredHeight : 0;
     // Per-stream state starts over (the first run is the initial state anyway)
     resume.current = startAtRef.current;
     reportedCredits.current = false;
@@ -288,22 +290,18 @@ function Player({
           if (cancelled) return;
           const player = MediaPlayer().create();
           dash.current = player;
-          player.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: true } } } });
-          // Pick the first representation before dash.js buffers its first
-          // segment; initialBitrate is read when that selection is made. The
-          // event fires before the video stream processor exists, so use the
-          // MediaInfo it carries rather than the player's representation list.
-          player.on(MediaPlayer.events.STREAM_INITIALIZING, ({ mediaInfo }) => {
-            if (cancelled || !preferredHeight || mediaInfo?.type !== "video") return;
-            try {
-              const representations = mediaInfo.bitrateList || [];
-              const index = pickPreferredLevel(representations, preferredHeight);
-              if (index === -1) return;
-              const bitrate = Math.round(Number(representations[index].bandwidth) / 1000);
-              if (bitrate > 0) {
-                player.updateSettings({ streaming: { abr: { initialBitrate: { video: bitrate } } } });
-              }
-            } catch {}
+          let firstPeriod = true;
+          // Choose from the active track's playable representations.
+          player.on(MediaPlayer.events.STREAM_ACTIVATED, () => {
+            if (cancelled) return;
+            const available = dashLevels(player.getRepresentationsByType("video"));
+            const index = pickPreferredLevel(available, dashFixedHeight.current || (firstPeriod ? preferredHeight : 0));
+            const fixed = dashFixedHeight.current > 0 && index !== -1;
+            player.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: !fixed } } } });
+            if (index !== -1) player.setRepresentationForTypeByIndex("video", available[index].index);
+            setLevels(available);
+            setQuality(fixed ? index : -1);
+            firstPeriod = false;
           });
           player.on(MediaPlayer.events.TEXT_TRACKS_ADDED, ({ tracks }) => {
             if (cancelled) return;
@@ -314,8 +312,6 @@ function Player({
           });
           player.on(MediaPlayer.events.STREAM_INITIALIZED, () => {
             if (cancelled) return;
-            setLevels(dashLevels(player.getRepresentationsByType("video")));
-            setQuality(-1);
             tryPlay();
           });
           player.on(MediaPlayer.events.ERROR, ({ error }) => {
@@ -335,14 +331,22 @@ function Player({
           if (video.canPlayType("application/vnd.apple.mpegurl")) return playNatively();
           throw new Error("HLS is unavailable in this browser");
         }
-        const instance = new Hls({ startPosition: resume.current || -1, enableInterstitialPlayback: false });
+        const instance = new Hls({
+          startPosition: resume.current || -1,
+          enableInterstitialPlayback: false,
+          preserveManualLevelOnError: true,
+        });
         hls.current = instance;
         instance.on(Hls.Events.MANIFEST_PARSED, () => {
           setLevels(instance.levels);
-          // startLevel only affects the first fragment; ABR stays in charge
-          // afterwards, so playback can still drop when the connection needs it.
           const start = pickPreferredLevel(instance.levels, preferredHeight);
-          if (start !== -1) instance.startLevel = start;
+          if (start !== -1) {
+            instance.startLevel = start;
+            if (fixedQuality) {
+              instance.loadLevel = start;
+              setQuality(start);
+            }
+          }
           tryPlay();
         });
         instance.on(Hls.Events.ERROR, (_event, error) => {
@@ -496,6 +500,7 @@ function Player({
   function setLevel(level) {
     const player = dash.current;
     if (player) {
+      dashFixedHeight.current = level === -1 ? 0 : levels[level].height;
       player.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: level === -1 } } } });
       if (level !== -1) player.setRepresentationForTypeByIndex("video", levels[level].index);
     } else if (hls.current) {
@@ -725,7 +730,7 @@ function Player({
           <span>{formatTime(at)}</span>
           <div className="web-player-seek">
             <div className="web-player-seek-track" aria-hidden="true">
-              {buffered.map((range, index) => (
+              {duration > 0 && buffered.map((range, index) => (
                 <span key={index} className="web-player-seek-buffered" style={{
                   left: `${range.start / duration * 100}%`,
                   width: `${(range.end - range.start) / duration * 100}%`,
@@ -742,10 +747,9 @@ function Player({
               }} />
           </div>
           <span>{formatTime(duration)}</span>
-          {bufferedAmount >= 1 && <span className="web-player-buffered-amount"
-            title={t("player.bufferedAhead", { time: formatTime(bufferedAmount) })}>
-            {t("player.buffered", { time: formatTime(bufferedAmount) })}
-          </span>}
+        </div>
+        <div className="web-player-buffered-amount">
+          {bufferedAmount >= 1 && t("player.bufferedAhead", { time: formatTime(bufferedAmount) })}
         </div>
         <div className="web-player-bar">
           <div className="web-player-actions">

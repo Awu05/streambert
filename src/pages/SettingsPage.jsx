@@ -3462,6 +3462,7 @@ export default function SettingsPage({
   const [preferredQuality, setPreferredQuality] = useState(
     () => storage.get(STORAGE_KEYS.PREFERRED_QUALITY) ?? "auto",
   );
+  const [fixedQuality, setFixedQuality] = useState(() => storage.get(STORAGE_KEYS.FIXED_QUALITY) === true);
   const [qualitySaved, setQualitySaved] = useState(false);
   const [introSkipMode, setIntroSkipMode] = useState(
     () => storage.get(STORAGE_KEYS.INTRO_SKIP_MODE) || (isWebBuild() ? "manual" : "off"),
@@ -3665,8 +3666,9 @@ export default function SettingsPage({
     return reportSettingsSave(setSaved);
   });
 
-  const qualityAutosave = useSettingsAutosave({ preferredQuality }, () => {
-    storage.set(STORAGE_KEYS.PREFERRED_QUALITY, preferredQuality);
+  const qualityAutosave = useSettingsAutosave({ preferredQuality, fixedQuality }, (changed) => {
+    if (changed.has("preferredQuality")) storage.set(STORAGE_KEYS.PREFERRED_QUALITY, preferredQuality);
+    if (changed.has("fixedQuality")) storage.set(STORAGE_KEYS.FIXED_QUALITY, fixedQuality);
     return reportSettingsSave(setQualitySaved);
   }, isWebBuild());
 
@@ -4023,7 +4025,6 @@ export default function SettingsPage({
             {isWebBuild() && <>
               <Divider />
 
-              {/* Preferred Quality */}
               <div {...qualityAutosave} style={{ marginBottom: 40 }}>
                 <div className="settings-section-title">
                   {t("settings.playback.qualityTitle")}
@@ -4049,6 +4050,12 @@ export default function SettingsPage({
                     { value: 480, label: t("settings.playback.quality480") },
                   ]}
                 />
+                {preferredQuality !== "auto" && <SettingsToggleRow
+                  label={t("settings.playback.qualityFixed")}
+                  description={t("settings.playback.qualityFixedDesc")}
+                  value={fixedQuality}
+                  onChange={setFixedQuality}
+                />}
                 <SettingsSaveStatus status={qualitySaved} />
               </div>
             </>}
