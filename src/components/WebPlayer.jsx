@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { bufferedAhead, bufferedRanges } from "../web/bufferedRanges";
 import { dashLevels } from "../web/dashLevels";
 import { pickPreferredLevel, preferredQualityHeight } from "../web/preferredQuality";
+import { hlsBandwidthConfig, pickStartLevel, readBandwidthEstimate, saveBandwidthEstimate } from "../web/hlsStart";
 import { mapPlayerKey } from "../web/playerKeys";
 import { isAndroidApp } from "../web/androidApp";
 import { pickInDirection } from "../utils/gamepadSpatialNav";
@@ -131,6 +132,7 @@ function Player({
   const skipButton = useRef(null);
   const optionsButton = useRef(null);
   const hls = useRef(null);
+  const measuredBandwidth = useRef(false);
   const dash = useRef(null);
   const dashFixedHeight = useRef(0);
   const callbacks = useRef({});
@@ -340,24 +342,38 @@ function Player({
           if (video.canPlayType("application/vnd.apple.mpegurl")) return playNatively();
           throw new Error("HLS is unavailable in this browser");
         }
+        // Start from this device's last measured bandwidth (hls.js would
+        // assume 500 kbps and play the first minutes at the lowest quality).
+        const savedEstimate = readBandwidthEstimate();
         const instance = new Hls({
           startPosition: resume.current || -1,
           enableInterstitialPlayback: false,
           preserveManualLevelOnError: true,
+          ...hlsBandwidthConfig(savedEstimate),
         });
         hls.current = instance;
         instance.on(Hls.Events.MANIFEST_PARSED, () => {
           setLevels(instance.levels);
           const startHeight = preferredQualityHeight(storage.get(STORAGE_KEYS.PREFERRED_QUALITY));
-          const start = pickPreferredLevel(instance.levels, startHeight);
-          if (start !== -1) {
-            instance.startLevel = start;
-            if (storage.get(STORAGE_KEYS.FIXED_QUALITY) === true) {
-              instance.loadLevel = start;
-              setQuality(start);
-            }
+          const preferredLevel = pickPreferredLevel(instance.levels, startHeight);
+          const start = pickStartLevel(instance.levels, { preferredLevel, savedEstimate });
+          if (start !== -1) instance.startLevel = start;
+          if (preferredLevel !== -1 && storage.get(STORAGE_KEYS.FIXED_QUALITY) === true) {
+            instance.loadLevel = preferredLevel;
+            setQuality(preferredLevel);
           }
           tryPlay();
+        });
+        // hls.js samples bandwidth as each main fragment is buffered: keep the
+        // estimate for the next stream (at most every 10 s, and on teardown).
+        let lastSaved = 0;
+        instance.on(Hls.Events.FRAG_BUFFERED, (_event, { frag }) => {
+          if (frag.type !== "main" || frag.sn === "initSegment") return;
+          measuredBandwidth.current = true;
+          const now = Date.now();
+          if (now - lastSaved < 10_000) return;
+          lastSaved = now;
+          saveBandwidthEstimate(instance.bandwidthEstimate);
         });
         instance.on(Hls.Events.ERROR, (_event, error) => {
           if (!error.fatal) return;
@@ -413,6 +429,8 @@ function Player({
       video.removeEventListener("pause", report);
       video.removeEventListener("ended", ended);
       reportOwn?.({ currentTime: video.currentTime, duration: video.duration });
+      if (hls.current && measuredBandwidth.current) saveBandwidthEstimate(hls.current.bandwidthEstimate);
+      measuredBandwidth.current = false;
       hls.current?.destroy();
       hls.current = null;
       dash.current?.reset();
