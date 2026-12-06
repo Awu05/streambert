@@ -25,11 +25,16 @@ class FakeWindow {
   destroy() { this.destroyed = true; }
 }
 
+const playlists = new Map();
 const capture = createHiddenPageCapture({
   BrowserWindow: FakeWindow,
   clickPlayDeep: async () => {},
   buildCleanUserAgent: () => "test",
   extractSubtitleLang: () => "en",
+  fetchPlaylist: async (url, headers) => {
+    assert.equal(headers.Referer, "https://player.example/");
+    return { url, status: playlists.has(url) ? 200 : 404, text: async () => playlists.get(url) };
+  },
 });
 
 let requestId = 1;
@@ -78,4 +83,25 @@ test("a short MP4 (an ad) is ignored in favour of the DASH stream", { timeout: 2
   ]);
   assert.equal(media.kind, "dash");
   assert.equal(media.url, "https://cdn.example/d.mpd");
+});
+
+test("capture prefers a later HLS master that lists the captured rendition", async () => {
+  const master = "https://cdn.example/show/master.m3u8";
+  playlists.set(master, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=5000000\nhigh.m3u8");
+  const media = await chosen([
+    [0, "https://cdn.example/show/low.m3u8", "application/vnd.apple.mpegurl"],
+    [0, master, "application/vnd.apple.mpegurl"],
+  ]);
+  assert.equal(media.url, master);
+});
+
+test("capture keeps the first HLS rendition when a later master is unrelated", async () => {
+  const rendition = "https://cdn.example/show/only.m3u8";
+  const unrelated = "https://cdn.example/ad/master.m3u8";
+  playlists.set(unrelated, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000\nlow.m3u8");
+  const media = await chosen([
+    [0, rendition, "application/vnd.apple.mpegurl"],
+    [0, unrelated, "application/vnd.apple.mpegurl"],
+  ]);
+  assert.equal(media.url, rendition);
 });

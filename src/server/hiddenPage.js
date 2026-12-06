@@ -1,6 +1,9 @@
 const { setTimeout: delay } = require("node:timers/promises");
 const { getStreamRequestMeta } = require("../ipc/streamRequestMeta");
+const { MAX_PLAYLIST_BYTES } = require("../ipc/streamProxy");
 const { authorizePublicUrl, publicUrl } = require("./netGuard");
+const { fetchPublic } = require("./sourceTest");
+const { streamHeaders } = require("./streams");
 
 const { clickFirstScript } = require("../shared/sources.js");
 
@@ -22,7 +25,19 @@ function responseSize(headers = {}) {
   return Number(total) || 0;
 }
 
-function createHiddenPageCapture({ BrowserWindow, clickPlayDeep, buildCleanUserAgent, extractSubtitleLang, partition = "persist:player" }) {
+function masterIncludesRendition(text, masterUrl, renditionUrl) {
+  const lines = text.trim().split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  return lines[0] === "#EXTM3U" && lines.some((line, index) => {
+    const uri = lines[index + 1];
+    return line.startsWith("#EXT-X-STREAM-INF:") && uri && !uri.startsWith("#") &&
+      URL.parse(uri, masterUrl)?.href === renditionUrl;
+  });
+}
+
+function createHiddenPageCapture({
+  BrowserWindow, clickPlayDeep, buildCleanUserAgent, extractSubtitleLang,
+  partition = "persist:player", fetchPlaylist = fetchPublic,
+}) {
   const windows = new Map();
   const requests = new Map();
   const hosts = new Map();
@@ -57,7 +72,22 @@ function createHiddenPageCapture({ BrowserWindow, clickPlayDeep, buildCleanUserA
       const type = Object.entries(details.responseHeaders || {})
         .find(([name]) => name.toLowerCase() === "content-type")?.[1]?.join(";") || "";
       const kind = classifyResponse(new URL(details.url).pathname, type);
-      if (kind === "hls") capture.hls ??= { url: details.url, kind, headers };
+      if (kind === "hls") {
+        const media = { url: details.url, kind, headers };
+        if (!capture.hls) {
+          capture.hls = media;
+          capture.hlsCandidates.add(media.url);
+        } else if (!capture.hlsMaster && capture.hlsCandidates.size < 8 && !capture.hlsCandidates.has(media.url)) {
+          capture.hlsCandidates.add(media.url);
+          void fetchPlaylist(media.url, streamHeaders(headers), {
+            signal: capture.probeSignal, maxBytes: MAX_PLAYLIST_BYTES,
+          }).then(async (response) => {
+            if (response.status === 200 && masterIncludesRendition(await response.text(), response.url, capture.hls.url)) {
+              capture.hlsMaster ??= { ...media, url: response.url };
+            }
+          }).catch(() => {});
+        }
+      }
       if (kind === "dash" || (kind === "mp4" && responseSize(details.responseHeaders) >= MIN_MP4_BYTES)) {
         capture[kind] ??= { media: { url: details.url, kind, headers }, at: Date.now() };
       }
@@ -78,7 +108,11 @@ function createHiddenPageCapture({ BrowserWindow, clickPlayDeep, buildCleanUserA
       });
       const wc = window.webContents;
       const id = wc.id;
-      const capture = { subtitles: new Map(), requests: new Set() };
+      const probes = new AbortController();
+      const capture = {
+        subtitles: new Map(), requests: new Set(), hlsCandidates: new Set(),
+        probeSignal: AbortSignal.any([signal, probes.signal]),
+      };
       windows.set(id, capture);
       wc.setAudioMuted(true);
       wc.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -110,12 +144,13 @@ function createHiddenPageCapture({ BrowserWindow, clickPlayDeep, buildCleanUserA
         }
         if (capture.hls) await delay(1200, undefined, { signal });
         return {
-          ...(capture.hls ?? capture.dash?.media ?? capture.mp4.media),
+          ...(capture.hlsMaster ?? capture.hls ?? capture.dash?.media ?? capture.mp4.media),
           subtitles: [...capture.subtitles].map(([url, lang]) => ({ url, lang })),
         };
       } catch (error) {
         throw signal.aborted ? signal.reason : error;
       } finally {
+        probes.abort();
         signal.removeEventListener("abort", abort);
         windows.delete(id);
         for (const request of capture.requests) requests.delete(request);

@@ -90,6 +90,8 @@ export const STORAGE_KEYS = {
   AGE_LIMIT: "ageLimit",
   RATING_COUNTRY: "ratingCountry",
   WATCHED_THRESHOLD: "watchedThreshold",
+  PREFERRED_QUALITY: "preferredQuality",
+  FIXED_QUALITY: "fixedQuality",
   HOME_ROW_ORDER: "homeRowOrder",
   HOME_ROW_VISIBLE: "homeRowVisible",
   HOME_VIEW_MODE: "homeViewMode",
