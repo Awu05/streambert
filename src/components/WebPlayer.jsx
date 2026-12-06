@@ -89,7 +89,8 @@ function OptionsPanel({ panelRef, menus, open, onRow, onItem, onBack }) {
         </>;
         return item.href
           ? <a key={item.key} className="web-player-row" href={item.href} role="menuitem" onClick={() => onItem(item)}>{content}</a>
-          : <button key={item.key} className="web-player-row" role="menuitemradio" aria-checked={!!item.selected}
+          : <button key={item.key} className="web-player-row"
+            role={item.toggle ? "menuitemcheckbox" : "menuitemradio"} aria-checked={!!item.selected}
             disabled={item.disabled} onClick={() => onItem(item)}>{content}</button>;
       })}
       {menu.extra}
@@ -159,6 +160,12 @@ function Player({
   const [isFullscreen, setFullscreen] = useState(false);
   const [levels, setLevels] = useState([]);
   const [quality, setQuality] = useState(-1);
+  const [preferredQuality, setPreferredQuality] = useState(
+    () => storage.get(STORAGE_KEYS.PREFERRED_QUALITY) ?? "auto",
+  );
+  const [fixedQuality, setFixedQuality] = useState(
+    () => storage.get(STORAGE_KEYS.FIXED_QUALITY) === true,
+  );
   const [dashTracks, setDashTracks] = useState(EMPTY_TRACKS);
   const [hint, setHint] = useState("");
   const [panel, setPanel] = useState(null);
@@ -247,9 +254,9 @@ function Player({
     const video = videoRef.current;
     let cancelled = false;
     let native = kind !== "hls" && kind !== "dash";
-    const preferredHeight = preferredQualityHeight(storage.get(STORAGE_KEYS.PREFERRED_QUALITY));
-    const fixedQuality = preferredHeight > 0 && storage.get(STORAGE_KEYS.FIXED_QUALITY) === true;
-    dashFixedHeight.current = fixedQuality ? preferredHeight : 0;
+    const fixedHeight = preferredQualityHeight(storage.get(STORAGE_KEYS.PREFERRED_QUALITY));
+    dashFixedHeight.current = fixedHeight > 0 && storage.get(STORAGE_KEYS.FIXED_QUALITY) === true
+      ? fixedHeight : 0;
     // Per-stream state starts over (the first run is the initial state anyway)
     resume.current = startAtRef.current;
     reportedCredits.current = false;
@@ -295,7 +302,9 @@ function Player({
           player.on(MediaPlayer.events.STREAM_ACTIVATED, () => {
             if (cancelled) return;
             const available = dashLevels(player.getRepresentationsByType("video"));
-            const index = pickPreferredLevel(available, dashFixedHeight.current || (firstPeriod ? preferredHeight : 0));
+            const startHeight = firstPeriod
+              ? preferredQualityHeight(storage.get(STORAGE_KEYS.PREFERRED_QUALITY)) : 0;
+            const index = pickPreferredLevel(available, dashFixedHeight.current || startHeight);
             const fixed = dashFixedHeight.current > 0 && index !== -1;
             player.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: !fixed } } } });
             if (index !== -1) player.setRepresentationForTypeByIndex("video", available[index].index);
@@ -339,10 +348,11 @@ function Player({
         hls.current = instance;
         instance.on(Hls.Events.MANIFEST_PARSED, () => {
           setLevels(instance.levels);
-          const start = pickPreferredLevel(instance.levels, preferredHeight);
+          const startHeight = preferredQualityHeight(storage.get(STORAGE_KEYS.PREFERRED_QUALITY));
+          const start = pickPreferredLevel(instance.levels, startHeight);
           if (start !== -1) {
             instance.startLevel = start;
-            if (fixedQuality) {
+            if (storage.get(STORAGE_KEYS.FIXED_QUALITY) === true) {
               instance.loadLevel = start;
               setQuality(start);
             }
@@ -508,6 +518,39 @@ function Player({
     }
     setQuality(level);
   }
+  function chooseQuality(value) {
+    const height = preferredQualityHeight(value);
+    setPreferredQuality(value);
+    storage.set(STORAGE_KEYS.PREFERRED_QUALITY, value);
+    if (!height) {
+      setFixedQuality(false);
+      storage.set(STORAGE_KEYS.FIXED_QUALITY, false);
+      setLevel(-1);
+      return;
+    }
+    // A quality picked in the player applies to this stream right away, and is
+    // remembered as the starting quality for the next one. ABR keeps running
+    // for new streams unless the user asks for a fixed quality.
+    const fixed = storage.get(STORAGE_KEYS.FIXED_QUALITY) === true;
+    dashFixedHeight.current = fixed ? height : 0;
+    if (!levels.length) return;
+    const index = pickPreferredLevel(levels, height);
+    if (index !== -1) setLevel(index);
+  }
+  function chooseQualityFixed(value) {
+    setFixedQuality(value);
+    storage.set(STORAGE_KEYS.FIXED_QUALITY, value);
+    const height = preferredQualityHeight(preferredQuality);
+    if (!height) return;
+    if (!value) {
+      setLevel(-1);
+      return;
+    }
+    dashFixedHeight.current = height;
+    if (!levels.length) return;
+    const index = pickPreferredLevel(levels, height);
+    if (index !== -1) setLevel(index);
+  }
   function fullscreen() {
     if (pictureInPicture.floating) return;
     if (document.fullscreenElement) void document.exitFullscreen?.();
@@ -538,7 +581,7 @@ function Player({
     }
   }
   function chooseItem(item) {
-    if (item.selected) return;
+    if (item.selected && !item.toggle) return;
     item.onSelect?.();
     if (!item.keepOpen && !item.href) closePanel();
   }
@@ -578,17 +621,35 @@ function Player({
       ],
     });
   }
-  if (levels.length > 1) {
-    const levelLabel = (level, index) => (level.height ? `${level.height}p` : `Level ${index + 1}`);
+  if (kind === "hls" || kind === "dash") {
+    const preferredHeight = preferredQualityHeight(preferredQuality);
+    const heights = new Set([480, 720, 1080]);
+    if (preferredHeight > 0) heights.add(preferredHeight);
+    for (const level of levels) {
+      const height = Number(level?.height);
+      if (Number.isFinite(height) && height > 0) heights.add(Math.round(height));
+    }
+    const items = [
+      {
+        key: "auto", label: t("player.qualityAuto"), selected: preferredHeight === 0,
+        onSelect: () => chooseQuality("auto"),
+      },
+      ...[...heights].sort((a, b) => b - a).map((height) => ({
+        key: String(height), label: `${height}p`, selected: preferredHeight === height,
+        onSelect: () => chooseQuality(height),
+      })),
+    ];
+    if (preferredHeight > 0) {
+      items.push({
+        key: "fixed", label: t("player.qualityFixed"), detail: t("player.qualityFixedDesc"),
+        selected: fixedQuality, toggle: true, keepOpen: true,
+        onSelect: () => chooseQualityFixed(!fixedQuality),
+      });
+    }
     playerMenus.push({
-      id: "quality", label: "Quality",
-      value: quality === -1 || !levels[quality] ? "Auto" : levelLabel(levels[quality], quality),
-      items: [
-        { key: "auto", label: "Auto", selected: quality === -1, onSelect: () => setLevel(-1) },
-        ...levels.map((level, index) => ({
-          key: String(index), label: levelLabel(level, index), selected: quality === index, onSelect: () => setLevel(index),
-        })),
-      ],
+      id: "quality", label: t("player.quality"),
+      value: preferredHeight > 0 ? `${preferredHeight}p` : t("player.qualityAuto"),
+      items,
     });
   }
   const allMenus = [...playerMenus, ...menus];
