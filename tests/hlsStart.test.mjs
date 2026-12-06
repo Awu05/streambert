@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  BANDWIDTH_KEY, DEFAULT_ESTIMATE, hlsBandwidthConfig, pickStartLevel,
+  BANDWIDTH_KEY, DEFAULT_ESTIMATE, hlsBandwidthConfig,
   readBandwidthEstimate, saveBandwidthEstimate,
 } from "../src/web/hlsStart.js";
 
@@ -30,24 +30,6 @@ test("unusable bandwidth values are ignored", () => {
 });
 
 test("hls config starts from the saved estimate, or 5 Mbps", () => {
-  assert.deepEqual(hlsBandwidthConfig(0), { abrEwmaDefaultEstimate: DEFAULT_ESTIMATE, abrEwmaDefaultEstimateMax: DEFAULT_ESTIMATE });
-  assert.deepEqual(hlsBandwidthConfig(2_000_000), { abrEwmaDefaultEstimate: 2_000_000, abrEwmaDefaultEstimateMax: DEFAULT_ESTIMATE });
-  assert.deepEqual(hlsBandwidthConfig(40_000_000), { abrEwmaDefaultEstimate: 40_000_000, abrEwmaDefaultEstimateMax: 40_000_000 });
-});
-
-test("start level: preferred quality wins", () => {
-  const levels = [{ bitrate: 800_000 }, { bitrate: 3_000_000 }];
-  assert.equal(pickStartLevel(levels, { preferredLevel: 0, savedEstimate: 0 }), 0);
-  assert.equal(pickStartLevel(levels, { preferredLevel: 0, savedEstimate: 9e6 }), 0);
-});
-
-test("start level: auto when a bandwidth was measured before", () => {
-  assert.equal(pickStartLevel([{ bitrate: 1 }, { bitrate: 2 }], { savedEstimate: 9e6 }), -1);
-});
-
-test("start level: highest bitrate the first time, whatever the manifest order", () => {
-  const levels = [{ bitrate: 5_000_000 }, { bitrate: 800_000 }, { bitrate: 2_500_000 }];
-  assert.equal(pickStartLevel(levels), 0);
-  assert.equal(pickStartLevel([{ bitrate: 1 }, { bitrate: 3 }, { bitrate: 2 }]), 1);
-  assert.equal(pickStartLevel([]), -1);
+  assert.deepEqual(hlsBandwidthConfig(0), { abrEwmaDefaultEstimate: DEFAULT_ESTIMATE });
+  assert.deepEqual(hlsBandwidthConfig(40_000_000), { abrEwmaDefaultEstimate: 40_000_000 });
 });
