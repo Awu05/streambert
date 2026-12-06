@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { bufferedAhead, bufferedRanges } from "../web/bufferedRanges";
 import { dashLevels } from "../web/dashLevels";
 import { pickPreferredLevel, preferredQualityHeight } from "../web/preferredQuality";
+import { hlsBandwidthConfig, saveBandwidthEstimate } from "../web/hlsStart";
 import { mapPlayerKey } from "../web/playerKeys";
 import { isAndroidApp } from "../web/androidApp";
 import { pickInDirection } from "../utils/gamepadSpatialNav";
@@ -340,10 +341,13 @@ function Player({
           if (video.canPlayType("application/vnd.apple.mpegurl")) return playNatively();
           throw new Error("HLS is unavailable in this browser");
         }
+        // Start from this device's last measured bandwidth, not hls.js's
+        // low default (which plays the first minutes at a low level).
         const instance = new Hls({
           startPosition: resume.current || -1,
           enableInterstitialPlayback: false,
           preserveManualLevelOnError: true,
+          ...hlsBandwidthConfig(),
         });
         hls.current = instance;
         instance.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -358,6 +362,18 @@ function Player({
             }
           }
           tryPlay();
+        });
+        // hls.js samples bandwidth as each main fragment is buffered: keep the
+        // estimate for the next stream (the first sample, then at most every
+        // 10 s). Nothing is saved on teardown: the estimate then mostly
+        // reflects the last seconds, often a dip the user left over.
+        let lastSaved = 0;
+        instance.on(Hls.Events.FRAG_BUFFERED, (_event, { frag }) => {
+          if (frag.type !== "main" || frag.sn === "initSegment") return;
+          const now = Date.now();
+          if (now - lastSaved < 10_000) return;
+          lastSaved = now;
+          saveBandwidthEstimate(instance.bandwidthEstimate);
         });
         instance.on(Hls.Events.ERROR, (_event, error) => {
           if (!error.fatal) return;
