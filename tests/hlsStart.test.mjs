@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  BANDWIDTH_KEY, DEFAULT_ESTIMATE, hlsBandwidthConfig, hlsDeviceConfig, isLowEndPlaybackDevice,
+  BANDWIDTH_KEY, DEFAULT_ESTIMATE, LOW_END_HLS_CONFIG, hlsBandwidthConfig, hlsDeviceConfig,
+  isLowEndPlaybackDevice, screenLevelCap, screenPixelHeight,
   readBandwidthEstimate, saveBandwidthEstimate,
 } from "../src/web/hlsStart.js";
 
@@ -44,14 +45,35 @@ test("Fire TV and 1 GB devices count as low-end", () => {
   assert.equal(isLowEndPlaybackDevice({ userAgent: shield, deviceMemory: 1 }), true);
   assert.equal(isLowEndPlaybackDevice({ userAgent: shield, deviceMemory: 0.5 }), true);
   assert.equal(isLowEndPlaybackDevice({ userAgent: "Mozilla/5.0 (Windows NT 10.0) AFTERGLOW" }), false);
-  assert.equal(isLowEndPlaybackDevice({ userAgent: "", deviceMemory: undefined }), false);
+  assert.equal(isLowEndPlaybackDevice({ userAgent: "", deviceMemory: null }), false);
+  assert.equal(isLowEndPlaybackDevice({ userAgent: "", deviceMemory: NaN }), false);
 });
 
-test("low-end devices get smaller buffers and capped auto quality", () => {
+test("low-end devices get smaller buffers and the frame-drop cap", () => {
   assert.deepEqual(hlsDeviceConfig(false), {});
-  const config = hlsDeviceConfig(true);
-  assert.equal(config.backBufferLength, 30);
-  assert.equal(config.maxBufferSize, 30_000_000);
-  assert.equal(config.capLevelOnFPSDrop, true);
-  assert.equal(config.capLevelToPlayerSize, true);
+  assert.deepEqual(hlsDeviceConfig(true), { ...LOW_END_HLS_CONFIG });
+  assert.deepEqual(LOW_END_HLS_CONFIG, { backBufferLength: 30, maxBufferSize: 30_000_000, capLevelOnFPSDrop: true });
+  // Not hls.js's size cap: it fights the frame-drop cap in hls.js 1.6
+  assert.equal("capLevelToPlayerSize" in LOW_END_HLS_CONFIG, false);
+});
+
+test("screen height in device pixels", () => {
+  assert.equal(screenPixelHeight({ screen: { width: 960, height: 540 }, devicePixelRatio: 2 }), 1080);
+  assert.equal(screenPixelHeight({ screen: { width: 1080, height: 1920 }, devicePixelRatio: 1 }), 1080);
+  assert.equal(screenPixelHeight({ screen: { width: 1920, height: 1080 } }), 1080);
+  assert.equal(screenPixelHeight({}), 0);
+  assert.equal(screenPixelHeight(undefined), 0);
+});
+
+test("screen cap: the highest level that fits, or none", () => {
+  const levels = [360, 480, 720, 1080, 2160].map((height) => ({ height }));
+  assert.equal(screenLevelCap(levels, 1080), 3);
+  assert.equal(screenLevelCap(levels, 720), 2);
+  assert.equal(screenLevelCap(levels, 2160), -1);
+  assert.equal(screenLevelCap(levels, 0), -1);
+  assert.equal(screenLevelCap([], 1080), -1);
+  // Nothing fits: the lowest level
+  assert.equal(screenLevelCap([{ height: 1080 }, { height: 2160 }], 480), 0);
+  // Unknown heights don't count
+  assert.equal(screenLevelCap([{ height: 720 }, {}, { height: 2160 }], 1080), 1);
 });

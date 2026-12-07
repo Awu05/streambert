@@ -47,7 +47,11 @@ export function hlsBandwidthConfig(savedEstimate = readBandwidthEstimate()) {
 // with hls.js's defaults: it keeps everything already watched (back buffer
 // unbounded) on top of a 60 MB forward buffer, and only adapts to bandwidth,
 // so a stream the network carries but the decoder can't keep up with stutters.
-// Fire TV WebViews report the device model as AFT…, e.g. "Android 9; AFTMM Build/…".
+// Fire TV WebViews report the device model as AFT…, e.g. "Android 9; AFTMM
+// Build/…". That also matches the bigger Fire TVs (Cube, 4K Max), where the
+// smaller buffers cost nothing and the caps only act on real frame drops.
+// navigator.deviceMemory exists only in Chromium on secure (HTTPS) pages, so
+// over plain http only the Fire TV check applies.
 export function isLowEndPlaybackDevice({
   userAgent = globalThis.navigator?.userAgent ?? "",
   deviceMemory = globalThis.navigator?.deviceMemory,
@@ -56,17 +60,40 @@ export function isLowEndPlaybackDevice({
   return Number.isFinite(deviceMemory) && deviceMemory > 0 && deviceMemory <= 1;
 }
 
-// Smaller buffers, and quality capped to the screen and stepped down when
-// frames drop. Both caps limit only automatic quality: a level the user fixed
-// in the quality picker still plays.
+// The 30 MB forward cap is the real limit: hls.js buffers at least
+// maxBufferLength (30 s), and further while under maxBufferSize.
+// capLevelOnFPSDrop steps automatic quality down when more than 20% of frames
+// drop. (hls.js's capLevelToPlayerSize is left off: in hls.js 1.6 it reads
+// its own capped index against the full level list, so it keeps restoring
+// the level the frame-drop check just removed. screenLevelCap replaces it.)
 export const LOW_END_HLS_CONFIG = Object.freeze({
   backBufferLength: 30,
-  maxBufferLength: 20,
   maxBufferSize: 30 * 1000 * 1000,
-  capLevelToPlayerSize: true,
   capLevelOnFPSDrop: true,
 });
 
 export function hlsDeviceConfig(lowEnd = isLowEndPlaybackDevice()) {
   return lowEnd ? { ...LOW_END_HLS_CONFIG } : {};
+}
+
+// The screen's height in device pixels (the player is full-screen on a TV).
+export function screenPixelHeight(view = globalThis.window) {
+  const { width, height } = view?.screen ?? {};
+  const short = Math.min(width, height);
+  return Number.isFinite(short) && short > 0 ? Math.round(short * (view.devicePixelRatio || 1)) : 0;
+}
+
+// The highest level the screen can show at full size, as an hls.js
+// autoLevelCapping: -1 (no cap) when every level fits or nothing is known.
+// The frame-drop check only ever lowers the cap, so the two work together.
+// Levels without a height don't count against the cap.
+export function screenLevelCap(levels, screenHeight) {
+  if (!(screenHeight > 0) || !levels?.length) return -1;
+  let cap = -1;
+  let tooBig = false;
+  levels.forEach((level, index) => {
+    if (level?.height > screenHeight) tooBig = true;
+    else cap = index;
+  });
+  return tooBig ? Math.max(cap, 0) : -1;
 }

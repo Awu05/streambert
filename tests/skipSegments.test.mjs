@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeSkipSegment, fetchSkipSegments } from "../src/web/skipSegments.js";
+import { activeSkipSegment, fetchSkipSegments, skipSegmentChanged } from "../src/web/skipSegments.js";
 
 test("episode skip lookup uses the playback duration and preserves post-credit scenes", async (context) => {
   const request = context.mock.method(globalThis, "fetch", async () => Response.json({
@@ -106,4 +106,14 @@ test("cancelling playback cancels AniSkip without starting TheIntroDB", async (c
   controller.abort();
   assert.deepEqual(await lookup, []);
   assert.equal(request.mock.callCount(), 1);
+});
+
+test("skipSegmentChanged: entering or leaving a segment, within a second", () => {
+  const segments = [{ kind: "intro", startTime: 30.2, endTime: 30.9 }];
+  assert.equal(skipSegmentChanged(segments, 30.05, 30.3, 1320), true);
+  assert.equal(skipSegmentChanged(segments, 30.3, 30.5, 1320), false);
+  assert.equal(skipSegmentChanged(segments, 30.5, 30.85, 1320), true);
+  assert.equal(skipSegmentChanged(segments, 10.1, 10.6, 1320), false);
+  assert.equal(skipSegmentChanged([], 30.05, 30.3, 1320), false);
+  assert.equal(skipSegmentChanged(segments, 30.05, 30.3, NaN), false);
 });

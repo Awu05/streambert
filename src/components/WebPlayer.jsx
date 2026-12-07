@@ -4,12 +4,15 @@ import { useTranslation } from "react-i18next";
 import { bufferedAhead, bufferedRanges } from "../web/bufferedRanges";
 import { dashLevels } from "../web/dashLevels";
 import { pickPreferredLevel, preferredQualityHeight } from "../web/preferredQuality";
-import { hlsBandwidthConfig, hlsDeviceConfig, saveBandwidthEstimate } from "../web/hlsStart";
+import {
+  hlsBandwidthConfig, hlsDeviceConfig, isLowEndPlaybackDevice, saveBandwidthEstimate,
+  screenLevelCap, screenPixelHeight,
+} from "../web/hlsStart";
 import { mapPlayerKey } from "../web/playerKeys";
 import { isAndroidApp } from "../web/androidApp";
 import { pickInDirection } from "../utils/gamepadSpatialNav";
 import { trackLanguage } from "../web/subtitleLabel";
-import { activeSkipSegment, fetchSkipSegments, hasReachedCredits } from "../web/skipSegments";
+import { activeSkipSegment, fetchSkipSegments, hasReachedCredits, skipSegmentChanged } from "../web/skipSegments";
 import { storage, STORAGE_KEYS } from "../utils/storage";
 import { usePictureInPicture } from "../web/usePictureInPicture";
 import { usePictureBox, useSubtitles } from "../web/usePlayerSubtitles";
@@ -233,13 +236,15 @@ function Player({
   }, [skipMode, started, paused, at, duration, skipSegments, creditsWatched]);
 
   // timeupdate fires about 4 times a second, and each one re-renders the
-  // whole player. Everything that reads `at` (the clock, the seek bar, skip
-  // segments, the next-episode prompt) works in whole seconds, so re-render
-  // only when the playhead reaches another second: weak TV sticks stutter
-  // when the main thread is busy.
+  // whole player: weak TV sticks stutter when the main thread is busy. The
+  // clock, the seek bar and the next-episode prompt work in whole seconds, so
+  // re-render when the playhead reaches another second, or right away when it
+  // enters or leaves a skip segment (whose bounds are fractions of a second).
   function updateAt() {
-    const now = videoRef.current.currentTime;
-    setAt((previous) => (Math.floor(previous) === Math.floor(now) ? previous : now));
+    const video = videoRef.current;
+    const now = video.currentTime;
+    setAt((previous) => (Math.floor(previous) !== Math.floor(now) ||
+      skipSegmentChanged(skipSegments, previous, now, video.duration) ? now : previous));
   }
 
   function showControls() {
@@ -247,12 +252,15 @@ function Player({
     clearTimeout(hideTimer.current);
     hideTimer.current = setTimeout(() => {
       setControls(false);
-      // A focused control keeps the bars on screen (:focus-within), so after
-      // any remote press they would stay drawn over the video for the rest of
-      // the episode: weak TV sticks then drop frames. While playing, hand the
-      // focus back to the video (Up or OK brings the bar back).
+      // With a remote, a focused control keeps the bars on screen
+      // (:focus-within), so after any button press they would stay drawn over
+      // the video for the rest of the episode: weak TV sticks then drop
+      // frames. While playing, hand the focus back to the video, where Up
+      // brings the bar back and OK plays or pauses. (Keyboard and screen
+      // reader users keep their place.)
       const active = container.current?.ownerDocument.activeElement;
-      if (videoRef.current && !videoRef.current.paused && !panelRef.current &&
+      if (document.body.classList.contains("tv-remote") &&
+        videoRef.current && !videoRef.current.paused && !panelRef.current &&
         active?.closest(".web-player-top, .web-player-controls") && container.current.contains(active)) {
         container.current.focus();
       }
@@ -362,6 +370,7 @@ function Player({
           if (video.canPlayType("application/vnd.apple.mpegurl")) return playNatively();
           throw new Error("HLS is unavailable in this browser");
         }
+        const lowEnd = isLowEndPlaybackDevice();
         // Start from this device's last measured bandwidth, not hls.js's
         // low default (which plays the first minutes at a low level).
         const instance = new Hls({
@@ -369,16 +378,21 @@ function Player({
           enableInterstitialPlayback: false,
           preserveManualLevelOnError: true,
           ...hlsBandwidthConfig(),
-          ...hlsDeviceConfig(),
+          ...hlsDeviceConfig(lowEnd),
         });
         hls.current = instance;
         instance.on(Hls.Events.MANIFEST_PARSED, () => {
           setLevels(instance.levels);
           const startHeight = preferredQualityHeight(storage.get(STORAGE_KEYS.PREFERRED_QUALITY));
           const start = pickPreferredLevel(instance.levels, startHeight);
+          const fixed = start !== -1 && storage.get(STORAGE_KEYS.FIXED_QUALITY) === true;
+          // Weak devices: automatic quality no higher than the screen shows
+          // (a fixed quality still plays as chosen)
+          const cap = lowEnd ? screenLevelCap(instance.levels, screenPixelHeight()) : -1;
+          if (cap !== -1) instance.autoLevelCapping = cap;
           if (start !== -1) {
-            instance.startLevel = start;
-            if (storage.get(STORAGE_KEYS.FIXED_QUALITY) === true) {
+            instance.startLevel = fixed || cap === -1 ? start : Math.min(start, cap);
+            if (fixed) {
               instance.loadLevel = start;
               setQuality(start);
             }
@@ -603,6 +617,9 @@ function Player({
   function closePanel() {
     setPanel(null);
     optionsButton.current?.focus();
+    // Restart the hide timer: a tap or click to close doesn't, and the bar
+    // would otherwise stay up (focus is on Options) until the next input
+    showControls();
   }
   function panelBack() {
     if (panel === "main") return closePanel();
