@@ -95,6 +95,19 @@ export function activeSkipSegment(segments, time, duration, { automatic = false 
   }
 }
 
+// Whether moving the playhead from one time to another enters or leaves a
+// skip segment (for the Skip button or auto-skip), so the player can
+// re-render right then rather than at the next whole second.
+export function skipSegmentChanged(segments, from, to, duration) {
+  if (!segments.length) return false;
+  for (const automatic of [false, true]) {
+    const before = activeSkipSegment(segments, from, duration, { automatic });
+    const after = activeSkipSegment(segments, to, duration, { automatic });
+    if (before?.kind !== after?.kind || before?.endTime !== after?.endTime) return true;
+  }
+  return false;
+}
+
 export function hasReachedCredits(segments, time, duration) {
   if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(time) || time <= 0) return false;
   return segments.some((segment) => (
