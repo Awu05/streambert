@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { bufferedAhead, bufferedRanges } from "../web/bufferedRanges";
 import { dashLevels } from "../web/dashLevels";
 import { pickPreferredLevel, preferredQualityHeight } from "../web/preferredQuality";
-import { hlsBandwidthConfig, saveBandwidthEstimate } from "../web/hlsStart";
+import { hlsBandwidthConfig, hlsDeviceConfig, saveBandwidthEstimate } from "../web/hlsStart";
 import { mapPlayerKey } from "../web/playerKeys";
 import { isAndroidApp } from "../web/androidApp";
 import { pickInDirection } from "../utils/gamepadSpatialNav";
@@ -232,10 +232,31 @@ function Player({
     if (segment) video.currentTime = segment.endTime;
   }, [skipMode, started, paused, at, duration, skipSegments, creditsWatched]);
 
+  // timeupdate fires about 4 times a second, and each one re-renders the
+  // whole player. Everything that reads `at` (the clock, the seek bar, skip
+  // segments, the next-episode prompt) works in whole seconds, so re-render
+  // only when the playhead reaches another second: weak TV sticks stutter
+  // when the main thread is busy.
+  function updateAt() {
+    const now = videoRef.current.currentTime;
+    setAt((previous) => (Math.floor(previous) === Math.floor(now) ? previous : now));
+  }
+
   function showControls() {
     setControls(true);
     clearTimeout(hideTimer.current);
-    hideTimer.current = setTimeout(() => setControls(false), 3000);
+    hideTimer.current = setTimeout(() => {
+      setControls(false);
+      // A focused control keeps the bars on screen (:focus-within), so after
+      // any remote press they would stay drawn over the video for the rest of
+      // the episode: weak TV sticks then drop frames. While playing, hand the
+      // focus back to the video (Up or OK brings the bar back).
+      const active = container.current?.ownerDocument.activeElement;
+      if (videoRef.current && !videoRef.current.paused && !panelRef.current &&
+        active?.closest(".web-player-top, .web-player-controls") && container.current.contains(active)) {
+        container.current.focus();
+      }
+    }, 3000);
   }
 
   function showHint(message, duration) {
@@ -348,6 +369,7 @@ function Player({
           enableInterstitialPlayback: false,
           preserveManualLevelOnError: true,
           ...hlsBandwidthConfig(),
+          ...hlsDeviceConfig(),
         });
         hls.current = instance;
         instance.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -759,7 +781,7 @@ function Player({
       onKeyDown={handleKey} onPointerMove={showControls} onClickCapture={unmuteOnClick}
       onPointerDown={(event) => { pointerType.current = event.pointerType; }}>
       <video ref={videoRef} playsInline preload="metadata" onClick={handleVideoClick}
-        onTimeUpdate={() => setAt(videoRef.current.currentTime)} onDurationChange={() => {
+        onTimeUpdate={updateAt} onDurationChange={() => {
           const next = videoRef.current.duration;
           if (Number.isFinite(next)) setDuration(next);
         }} onPlay={() => { setPaused(false); setStarted(true); showControls(); }} onPause={() => setPaused(true)}

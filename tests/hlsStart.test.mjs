@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  BANDWIDTH_KEY, DEFAULT_ESTIMATE, hlsBandwidthConfig,
+  BANDWIDTH_KEY, DEFAULT_ESTIMATE, hlsBandwidthConfig, hlsDeviceConfig, isLowEndPlaybackDevice,
   readBandwidthEstimate, saveBandwidthEstimate,
 } from "../src/web/hlsStart.js";
 
@@ -32,4 +32,26 @@ test("unusable bandwidth values are ignored", () => {
 test("hls config starts from the saved estimate, or 5 Mbps", () => {
   assert.deepEqual(hlsBandwidthConfig(0), { abrEwmaDefaultEstimate: DEFAULT_ESTIMATE });
   assert.deepEqual(hlsBandwidthConfig(40_000_000), { abrEwmaDefaultEstimate: 40_000_000 });
+});
+
+test("Fire TV and 1 GB devices count as low-end", () => {
+  const fireTv = "Mozilla/5.0 (Linux; Android 9; AFTMM Build/PS7633; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.0.0 Mobile Safari/537.36";
+  const fireTvLite = "Mozilla/5.0 (Linux; Android 9; AFTSS) AppleWebKit/537.36";
+  const shield = "Mozilla/5.0 (Linux; Android 11; SHIELD Android TV Build/RQ1A.210105.003; wv) AppleWebKit/537.36";
+  assert.equal(isLowEndPlaybackDevice({ userAgent: fireTv }), true);
+  assert.equal(isLowEndPlaybackDevice({ userAgent: fireTvLite }), true);
+  assert.equal(isLowEndPlaybackDevice({ userAgent: shield, deviceMemory: 2 }), false);
+  assert.equal(isLowEndPlaybackDevice({ userAgent: shield, deviceMemory: 1 }), true);
+  assert.equal(isLowEndPlaybackDevice({ userAgent: shield, deviceMemory: 0.5 }), true);
+  assert.equal(isLowEndPlaybackDevice({ userAgent: "Mozilla/5.0 (Windows NT 10.0) AFTERGLOW" }), false);
+  assert.equal(isLowEndPlaybackDevice({ userAgent: "", deviceMemory: undefined }), false);
+});
+
+test("low-end devices get smaller buffers and capped auto quality", () => {
+  assert.deepEqual(hlsDeviceConfig(false), {});
+  const config = hlsDeviceConfig(true);
+  assert.equal(config.backBufferLength, 30);
+  assert.equal(config.maxBufferSize, 30_000_000);
+  assert.equal(config.capLevelOnFPSDrop, true);
+  assert.equal(config.capLevelToPlayerSize, true);
 });

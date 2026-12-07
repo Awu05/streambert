@@ -42,3 +42,31 @@ export function saveBandwidthEstimate(value, storage = store()) {
 export function hlsBandwidthConfig(savedEstimate = readBandwidthEstimate()) {
   return { abrEwmaDefaultEstimate: savedEstimate > 0 ? savedEstimate : DEFAULT_ESTIMATE };
 }
+
+// Fire TV sticks (and other 1 GB devices) run out of memory and decoder time
+// with hls.js's defaults: it keeps everything already watched (back buffer
+// unbounded) on top of a 60 MB forward buffer, and only adapts to bandwidth,
+// so a stream the network carries but the decoder can't keep up with stutters.
+// Fire TV WebViews report the device model as AFT…, e.g. "Android 9; AFTMM Build/…".
+export function isLowEndPlaybackDevice({
+  userAgent = globalThis.navigator?.userAgent ?? "",
+  deviceMemory = globalThis.navigator?.deviceMemory,
+} = {}) {
+  if (/;\s*AFT[A-Z0-9]*[\s;)]/.test(userAgent)) return true;
+  return Number.isFinite(deviceMemory) && deviceMemory > 0 && deviceMemory <= 1;
+}
+
+// Smaller buffers, and quality capped to the screen and stepped down when
+// frames drop. Both caps limit only automatic quality: a level the user fixed
+// in the quality picker still plays.
+export const LOW_END_HLS_CONFIG = Object.freeze({
+  backBufferLength: 30,
+  maxBufferLength: 20,
+  maxBufferSize: 30 * 1000 * 1000,
+  capLevelToPlayerSize: true,
+  capLevelOnFPSDrop: true,
+});
+
+export function hlsDeviceConfig(lowEnd = isLowEndPlaybackDevice()) {
+  return lowEnd ? { ...LOW_END_HLS_CONFIG } : {};
+}
