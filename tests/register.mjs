@@ -27,7 +27,7 @@ registerHooks({
     }
     if (url.endsWith(".jsx")) {
       const { code } = transformSync(readFileSync(fileURLToPath(url), "utf8"), {
-        loader: "jsx", jsx: "automatic", format: "esm", sourcefile: fileURLToPath(url),
+        loader: "jsx", jsx: "automatic", format: "esm", sourcefile: fileURLToPath(url), sourcemap: "inline",
         define: { "import.meta.env.MODE": '"web"' },
       });
       return { format: "module", source: code, shortCircuit: true };
