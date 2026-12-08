@@ -1254,7 +1254,11 @@
       "watched": "Watched",
       "unwatch": "Unwatch",
       "downloadingClickView": "Downloading… - click to view in Downloads",
-      "downloadedClickView": "Downloaded - click to view in Downloads"
+      "downloadedClickView": "Downloaded - click to view in Downloads",
+      "seasons": "Seasons",
+      "loading": "Loading episodes…",
+      "loadFailed": "Couldn't load this season's episodes.",
+      "noEpisodes": "No episodes yet."
     }
   },
   "detail": {
