@@ -63,7 +63,7 @@ export default function BrowserMediaPlayer({
   itemId, title, mediaType, anime, anilistId, animeLoading, apiKey, season, episode, dubMode, onDubModeChange,
   tmdbSeason = season, tmdbEpisode = episode,
   accent, progressKey, saveProgress, markWatched, watchedThreshold,
-  onClose, onNext, onEnded, overlay, onResolved, onSubtitles, onDownload,
+  onClose, onNext, onEnded, overlay, onResolved, onSubtitles, onDownload, episodePanels,
 }) {
   const { t } = useTranslation();
   const kind = anime ? "anime" : mediaType;
@@ -228,7 +228,7 @@ export default function BrowserMediaPlayer({
       onProgress={carryOver ? undefined : (value) => recordProgress(value, {
         progressKey: shown.progressKey, saveProgress, markWatched, watchedThreshold, alreadyMarked: marked,
       })}
-      menus={menus} />, document.body);
+      menus={menus} episodePanels={episodePanels} />, document.body);
   }
 
   // Suggest the next source in menu order (working ones first).

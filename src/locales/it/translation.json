@@ -1026,7 +1026,10 @@
       "watched": "",
       "unwatch": "",
       "downloadingClickView": "",
-      "downloadedClickView": ""
+      "downloadedClickView": "",
+      "seasons": "",
+      "loading": "",
+      "loadFailed": ""
     }
   }
 }

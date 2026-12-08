@@ -9,6 +9,7 @@ import {
   screenLevelCap, screenPixelHeight,
 } from "../web/hlsStart";
 import { mapPlayerKey } from "../web/playerKeys";
+import { itemOutcome, panelBackTarget } from "../web/panelNav";
 import { isAndroidApp } from "../web/androidApp";
 import { pickInDirection } from "../utils/gamepadSpatialNav";
 import { trackLanguage } from "../web/subtitleLabel";
@@ -19,7 +20,7 @@ import { usePictureBox, useSubtitles } from "../web/usePlayerSubtitles";
 import {
   PlayIcon, PauseIcon, SeekBackIcon, SeekForwardIcon, VolumeIcon, MutedIcon,
   FullscreenIcon, ExitFullscreenIcon, NextEpisodeIcon, SettingsIcon, CloseIcon,
-  CheckIcon, ChevronLeftIcon, ChevronRightIcon, PictureInPictureIcon, SubtitlesIcon,
+  CheckIcon, ChevronLeftIcon, ChevronRightIcon, PictureInPictureIcon, SubtitlesIcon, EpisodesIcon,
 } from "./Icons";
 import "../styles/webPlayer.css";
 
@@ -87,6 +88,12 @@ function OptionsPanel({ panelRef, menus, open, onRow, onItem, onBack }) {
       </button>
       {menu.status && <p className="web-player-note" role="status">{menu.status}</p>}
       {menu.items?.map((item) => {
+        if (item.submenu) {
+          return <button key={item.key} className="web-player-row" data-menu={item.submenu} role="menuitem"
+            onClick={() => onItem(item)}>
+            <span>{item.label}</span><ChevronRightIcon size={18} />
+          </button>;
+        }
         const content = <>
           <span className="web-player-check">{item.selected && <CheckIcon />}</span>
           <span className="web-player-row-label">{item.label}{item.detail && <small>{item.detail}</small>}</span>
@@ -108,6 +115,9 @@ function OptionsPanel({ panelRef, menus, open, onRow, onItem, onBack }) {
  * `menus` adds rows to the Options panel: { id, label, value?, items?, onSelect?,
  * onOpen?, status?, note?, extra? }; an item is { key, label, detail?, selected?,
  * disabled?, href?, keepOpen?, onSelect? }.
+ * `episodePanels` are menus of the same shape opened from their own button, the
+ * first one first. A menu's `parent` is where Back goes; an item opens the
+ * menu named by its `submenu`, or goes on to its `next` once chosen.
  * Subtitles: { src, lang, label, default? }. A new pickedSubtitle selects that track.
  */
 export default function WebPlayer(props) {
@@ -123,7 +133,7 @@ export default function WebPlayer(props) {
 
 function Player({
   src, kind, streamId, startAt, subtitles = EMPTY_TRACKS, pickedSubtitle, title, accent, onProgress, onEnded,
-  onClose, onError, onNext, overlay, menus = [], skipMedia,
+  onClose, onError, onNext, overlay, menus = [], episodePanels, skipMedia,
   host, home,
 }) {
   const { t } = useTranslation();
@@ -134,6 +144,7 @@ function Player({
   const playButton = useRef(null);
   const skipButton = useRef(null);
   const optionsButton = useRef(null);
+  const episodesButton = useRef(null);
   const hls = useRef(null);
   const dash = useRef(null);
   const dashFixedHeight = useRef(0);
@@ -499,7 +510,9 @@ function Player({
     if (!panel) return;
     const target = returnTo.current && panelRef.current?.querySelector(`[data-menu="${returnTo.current}"]`);
     returnTo.current = null;
-    (target || panelRef.current?.querySelector(FOCUSABLE))?.focus();
+    // The episode list starts at the episode playing (or season shown)
+    const playing = inEpisodePanels && panelRef.current?.querySelector('[aria-checked="true"]');
+    (target || playing || panelRef.current?.querySelector(FOCUSABLE))?.focus();
   }, [panel]);
 
   function togglePlay() {
@@ -616,15 +629,16 @@ function Player({
   }
   function closePanel() {
     setPanel(null);
-    optionsButton.current?.focus();
+    (inEpisodePanels ? episodesButton : optionsButton).current?.focus();
     // Restart the hide timer: a tap or click to close doesn't, and the bar
     // would otherwise stay up (focus is on Options) until the next input
     showControls();
   }
   function panelBack() {
-    if (panel === "main") return closePanel();
+    const target = panelBackTarget(panel, allMenus, episodePanels);
+    if (!target) return closePanel();
     returnTo.current = panel;
-    setPanel("main");
+    setPanel(target);
   }
   function chooseRow(menu) {
     if (hasSubmenu(menu)) {
@@ -636,9 +650,19 @@ function Player({
     }
   }
   function chooseItem(item) {
-    if (item.selected && !item.toggle) return;
-    item.onSelect?.();
-    if (!item.keepOpen && !item.href) closePanel();
+    const { select, go } = itemOutcome(item);
+    if (select) item.onSelect?.();
+    if (go === "close") closePanel();
+    else if (go !== "stay") {
+      if (item.submenu) allMenus.find((menu) => menu.id === go)?.onOpen?.();
+      else returnTo.current = panel;
+      setPanel(go);
+    }
+  }
+  function openEpisodes() {
+    const [first] = episodePanels;
+    first.onOpen?.();
+    setPanel(first.id);
   }
 
   const playerMenus = [];
@@ -707,7 +731,9 @@ function Player({
       items,
     });
   }
-  const allMenus = [...playerMenus, ...menus];
+  const optionMenus = [...playerMenus, ...menus];
+  const allMenus = [...optionMenus, ...(episodePanels || [])];
+  const inEpisodePanels = !!episodePanels?.some((menu) => menu.id === panel);
 
   function handleKey(event) {
     showControls();
@@ -888,12 +914,18 @@ function Player({
               aria-label={t("player.nextEpisode")} title={t("player.nextEpisode")}>
               <NextEpisodeIcon /><span>{t("player.nextEpisode")}</span>
             </button>}
+            {!!episodePanels?.length && <button ref={episodesButton} className="web-player-icon"
+              aria-label={episodePanels[0].label} title={episodePanels[0].label} aria-expanded={inEpisodePanels}
+              onClick={() => (inEpisodePanels ? closePanel() : openEpisodes())}>
+              <EpisodesIcon />
+            </button>}
             {tracks.length > 0 && <button className="web-player-icon" onClick={toggleSubtitles}
               aria-label="Closed captions" aria-pressed={!!selected} title="Closed captions">
               <SubtitlesIcon aria-hidden="true" />
             </button>}
-            {!!allMenus.length && <button ref={optionsButton} className="web-player-icon" aria-label="Options" title="Options"
-              aria-expanded={!!panel} onClick={() => (panel ? closePanel() : setPanel("main"))}>
+            {!!optionMenus.length && <button ref={optionsButton} className="web-player-icon" aria-label="Options" title="Options"
+              aria-expanded={!!panel && !inEpisodePanels}
+              onClick={() => (panel && !inEpisodePanels ? closePanel() : setPanel("main"))}>
               <SettingsIcon />
             </button>}
             {pictureInPicture.available && <button className="web-player-icon" onClick={togglePictureInPicture}
@@ -906,7 +938,7 @@ function Player({
           </div>
         </div>
       </div>
-      {panel && <OptionsPanel panelRef={panelRef} menus={allMenus} open={panel}
+      {panel && <OptionsPanel panelRef={panelRef} menus={inEpisodePanels ? allMenus : optionMenus} open={panel}
         onRow={chooseRow} onItem={chooseItem} onBack={panelBack} />}
     </section>
   );

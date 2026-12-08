@@ -82,6 +82,7 @@ import {
 import CastModal from "../components/CastModal";
 import CatchUpPrompt from "../components/CatchUpPrompt";
 import { isEarlierEpisode, nextEpisodeToWatch } from "../utils/continueWatching";
+import { episodePanels } from "../web/episodeMenu";
 import { CastStrip, DetailsPanel, MoreLikeThis } from "../components/DetailSections";
 import { useCredits } from "../utils/useCredits";
 import {
@@ -457,6 +458,8 @@ export default function TVPage({
     item.season != null ? Number(item.season) : 1,
   );
   const [selectedEp, setSelectedEp] = useState(null);
+  // Season the player is moving to with an episode already picked
+  const playerSeasonRef = useRef(null);
   const [playing, setPlaying] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingSeason, setLoadingSeason] = useState(false);
@@ -688,28 +691,29 @@ export default function TVPage({
 
   useEffect(() => {
     if (!apiKey || !item.id) return;
+    // The player switched season itself: its episode plays on.
+    const carried = playerSeasonRef.current === selectedSeason;
+    playerSeasonRef.current = null;
     // The episode list is rebuilt below, so a Continue Watching / History
-    // episode has to be picked again from the new list.
-    autoSelectKeyRef.current = null;
-    // Episode group data already contains all episodes -> no TMDB season fetch
-    if (episodeGroupData) {
+    // episode has to be picked again from the new list (unless one plays).
+    autoSelectKeyRef.current = carried ? `${item.id}_s${selectedSeason}e${item.episode}` : null;
+    const stopPlayer = () => {
+      if (carried) return;
       setSelectedEp(null);
       setPlaying(false);
+    };
+    // Episode group data already contains all episodes -> no TMDB season fetch
+    if (episodeGroupData) {
+      stopPlayer();
       setSeasonData(null);
       setLoadingSeason(false);
       return;
     }
     setLoadingSeason(true);
-    setSelectedEp(null);
-    setPlaying(false);
+    stopPlayer();
     setSeasonData(null); // clear stale episodes immediately
-    // AniList virtual seasons on a single-season show: always fetch TMDB S1.
-    const tmdbSeasonToFetch =
-      isAnime && anilistSeasons?.length > 0 && tmdbSeasons.length <= 1
-        ? 1
-        : selectedSeason;
     let mounted = true;
-    tmdbFetch(`/tv/${item.id}/season/${tmdbSeasonToFetch}`, apiKey)
+    tmdbFetch(`/tv/${item.id}/season/${tmdbSeasonToFetch(selectedSeason)}`, apiKey)
       .then((d) => {
         if (mounted) setSeasonData(d);
       })
@@ -985,13 +989,13 @@ export default function TVPage({
     tmdbSeasonsWithSpecials,
   ]);
 
-  // Episodes for the currently selected season from episode group
-  const episodeGroupCurrentEpisodes = useMemo(() => {
+  // Episodes of one season from the episode group
+  const getEpisodeGroupEpisodes = useCallback((seasonNum) => {
     if (!episodeGroupData?.groups) return null;
     const sortedGroups = [...episodeGroupData.groups].sort(
       (a, b) => a.order - b.order,
     );
-    const group = sortedGroups[selectedSeason - 1];
+    const group = sortedGroups[seasonNum - 1];
     if (!group) return null;
     return [...(group.episodes || [])]
       .sort((a, b) => a.order - b.order)
@@ -1001,14 +1005,18 @@ export default function TVPage({
         _tmdbSeason: ep.season_number, // real TMDB season for player mapping
         _tmdbAbsolute: ep.episode_number, // real TMDB episode for player mapping
       }));
-  }, [episodeGroupData, selectedSeason]);
+  }, [episodeGroupData]);
+  const episodeGroupCurrentEpisodes = useMemo(
+    () => getEpisodeGroupEpisodes(selectedSeason),
+    [getEpisodeGroupEpisodes, selectedSeason],
+  );
 
   // ── Episode slice (AniList virtual seasons only) ───────────────────────────
   const getSeasonEpisodes = useCallback(
-    (rawEpisodes) => {
+    (rawEpisodes, seasonNum = selectedSeason) => {
       if (!useAnilistSeasons || !rawEpisodes) return rawEpisodes;
       if (tmdbSeasons.length > 1) return rawEpisodes;
-      const { start, end } = getAnilistSeasonRange(anilistSeasons, selectedSeason, rawEpisodes.length);
+      const { start, end } = getAnilistSeasonRange(anilistSeasons, seasonNum, rawEpisodes.length);
       return rawEpisodes.slice(start, end).map((ep, i) => ({
         ...ep,
         episode_number: i + 1,
@@ -1017,6 +1025,17 @@ export default function TVPage({
     },
     [useAnilistSeasons, tmdbSeasons.length, anilistSeasons, selectedSeason],
   );
+
+  // AniList virtual seasons on a single-season show: always fetch TMDB S1.
+  function tmdbSeasonToFetch(seasonNum) {
+    return isAnime && anilistSeasons?.length > 0 && tmdbSeasons.length <= 1 ? 1 : seasonNum;
+  }
+  // Any season's episodes, without switching the page to it
+  const loadSeasonEpisodes = async (seasonNum) => {
+    if (episodeGroupData) return getEpisodeGroupEpisodes(seasonNum) || [];
+    const data = await tmdbFetch(`/tv/${item.id}/season/${tmdbSeasonToFetch(seasonNum)}`, apiKey);
+    return getSeasonEpisodes(data?.episodes, seasonNum) || [];
+  };
 
   // ── Player episode mapping
   const playerEp = useMemo(() => {
@@ -1689,7 +1708,7 @@ export default function TVPage({
   }, [item.autoPlay, onAutoPlayed]);
 
   const playEpisode = useCallback(
-    (ep) => {
+    (ep, season = selectedSeason) => {
       consumeAutoPlay();
       setM3u8Url(null);
       setInterceptedSubs([]);
@@ -1698,12 +1717,16 @@ export default function TVPage({
       resolvingUrlRef.current = false;
       setResolvingUrl(false);
       setResolveError(null);
+      if (season !== selectedSeason) {
+        playerSeasonRef.current = season;
+        setSelectedSeason(season);
+      }
       setSelectedEp(ep);
       setPlaying(true);
       onHistory({
         ...d,
         media_type: "tv",
-        season: selectedSeason,
+        season,
         episode: ep.episode_number,
         episodeName: ep.name,
       });
@@ -1821,6 +1844,67 @@ export default function TVPage({
   useEffect(() => {
     localCountdownStartedRef.current = countdownStarted;
   }, [countdownStarted]);
+
+  // The player's episode list can show another season than the one playing
+  const [browseSeason, setBrowseSeason] = useState(null);
+  const [browsed, setBrowsed] = useState(null); // { season, episodes, failed? }
+  const shownSeason = browseSeason ?? selectedSeason;
+  const loadSeasonEpisodesRef = useRef(loadSeasonEpisodes);
+  loadSeasonEpisodesRef.current = loadSeasonEpisodes;
+  useEffect(() => {
+    if (shownSeason === selectedSeason || browsed?.season === shownSeason) return;
+    let live = true;
+    loadSeasonEpisodesRef.current(shownSeason)
+      .then((episodes) => { if (live) setBrowsed({ season: shownSeason, episodes }); })
+      .catch(() => { if (live) setBrowsed({ season: shownSeason, episodes: [], failed: true }); });
+    return () => { live = false; };
+  }, [shownSeason, selectedSeason, browsed]);
+  // Another show, or another way of splitting it into seasons: start over
+  useEffect(() => {
+    setBrowseSeason(null);
+    setBrowsed(null);
+  }, [item.id, seasons]);
+
+  const playerEpisodes = useMemo(() => {
+    if (!isWebBuild()) return null;
+    const current = shownSeason === selectedSeason;
+    const episodes = current
+      ? currentSeasonEpisodes
+      : browsed?.season === shownSeason ? browsed.episodes : null;
+    const seasonLabel = (num) => num === 0
+      ? t("tv.episodes.specials")
+      : t("tv.episodes.season", { number: num });
+    return episodePanels({
+      labels: {
+        episodes: t("tv.episodes.title"),
+        seasons: t("tv.episodes.seasons"),
+        watched: t("tv.episodes.watched"),
+        unreleased: t("tv.episodes.unreleased"),
+        playing: t("tv.episodes.playing"),
+        loading: t("tv.episodes.loading"),
+        failed: t("tv.episodes.loadFailed"),
+      },
+      seasons: seasons.map((s) => ({ number: s.season_number, label: seasonLabel(s.season_number) })),
+      season: shownSeason,
+      playingSeason: selectedSeason,
+      episodes: current && (loadingSeason || anilistLoading || episodeGroupPending) ? null : episodes,
+      failed: !current && browsed?.season === shownSeason && browsed.failed,
+      current: current ? selectedEp?.episode_number : null,
+      isWatched: (ep) => !!watched?.[`tv_${item.id}_s${shownSeason}e${ep.episode_number}`],
+      isUnreleased: (ep) => isUnreleased(ep.air_date),
+      onOpen: () => setBrowseSeason(null),
+      onSeason: (num) => {
+        setBrowsed((prev) => (prev?.failed ? null : prev)); // let a failed season load again
+        setBrowseSeason(num === selectedSeason ? null : num);
+      },
+      onPick: (ep) => {
+        resetAutoplay();
+        setBrowseSeason(null);
+        playEpisode(ep, shownSeason);
+      },
+    });
+  }, [shownSeason, selectedSeason, currentSeasonEpisodes, browsed, seasons, loadingSeason, anilistLoading,
+    episodeGroupPending, selectedEp?.episode_number, watched, item.id, resetAutoplay, playEpisode, t]);
 
   const autoplayNextLayout =
     storage.get(STORAGE_KEYS.AUTOPLAY_NEXT_LAYOUT) || "right";
@@ -2018,7 +2102,7 @@ export default function TVPage({
               progressKey={`tv_${item.id}_s${selectedSeason}e${selectedEp.episode_number}`}
               saveProgress={saveProgress} markWatched={onMarkWatched} watchedThreshold={watchedThreshold}
               onClose={() => { resetAutoplay(); setPlaying(false); }} onResolved={setM3u8Url} onSubtitles={setInterceptedSubs}
-              onNext={nextEp ? playNow : undefined} onEnded={triggerAutoplay}
+              onNext={nextEp ? playNow : undefined} onEnded={triggerAutoplay} episodePanels={playerEpisodes}
               overlay={autoplayCountdown !== null && nextEp && (
                 <div className="web-player-next">
                   Next episode{autoplayCountdown > 0 && ` in ${autoplayCountdown}s`}
