@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { bufferedAhead, bufferedRanges } from "../web/bufferedRanges";
@@ -64,7 +64,8 @@ function formatTime(value) {
 
 const hasSubmenu = (menu) => !!(menu.items || menu.note || menu.extra);
 
-function OptionsPanel({ panelRef, menus, open, onRow, onItem, onBack }) {
+// Memoized: the player re-renders as the video plays, and an episode list can be long
+const OptionsPanel = memo(function OptionsPanel({ panelRef, menus, open, onRow, onItem, onBack }) {
   const menu = menus.find((entry) => entry.id === open);
   if (!menu) {
     return (
@@ -108,7 +109,7 @@ function OptionsPanel({ panelRef, menus, open, onRow, onItem, onBack }) {
       {menu.note && <p className="web-player-note">{menu.note}</p>}
     </div>
   );
-}
+});
 
 /**
  * Full-screen player for the browser build.
@@ -659,6 +660,12 @@ function Player({
       setPanel(go);
     }
   }
+  // Stable handlers for the memoized panel, calling this render's functions
+  const panelHandlers = useRef(null);
+  panelHandlers.current = { chooseRow, chooseItem, panelBack };
+  const onPanelRow = useCallback((menu) => panelHandlers.current.chooseRow(menu), []);
+  const onPanelItem = useCallback((item) => panelHandlers.current.chooseItem(item), []);
+  const onPanelBack = useCallback(() => panelHandlers.current.panelBack(), []);
   function openEpisodes() {
     const [first] = episodePanels;
     first.onOpen?.();
@@ -938,8 +945,8 @@ function Player({
           </div>
         </div>
       </div>
-      {panel && <OptionsPanel panelRef={panelRef} menus={inEpisodePanels ? allMenus : optionMenus} open={panel}
-        onRow={chooseRow} onItem={chooseItem} onBack={panelBack} />}
+      {panel && <OptionsPanel panelRef={panelRef} menus={inEpisodePanels ? episodePanels : optionMenus} open={panel}
+        onRow={onPanelRow} onItem={onPanelItem} onBack={onPanelBack} />}
     </section>
   );
 }

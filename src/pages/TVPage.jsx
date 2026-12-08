@@ -1853,12 +1853,14 @@ export default function TVPage({
   loadSeasonEpisodesRef.current = loadSeasonEpisodes;
   useEffect(() => {
     if (shownSeason === selectedSeason || browsed?.season === shownSeason) return;
+    // Seasons are split by these: a plain TMDB season would be the wrong list
+    if (episodeGroupPending || anilistLoading) return;
     let live = true;
     loadSeasonEpisodesRef.current(shownSeason)
       .then((episodes) => { if (live) setBrowsed({ season: shownSeason, episodes }); })
       .catch(() => { if (live) setBrowsed({ season: shownSeason, episodes: [], failed: true }); });
     return () => { live = false; };
-  }, [shownSeason, selectedSeason, browsed]);
+  }, [shownSeason, selectedSeason, browsed, episodeGroupPending, anilistLoading]);
   // Another show, or another way of splitting it into seasons: start over
   useEffect(() => {
     setBrowseSeason(null);
@@ -1883,6 +1885,7 @@ export default function TVPage({
         playing: t("tv.episodes.playing"),
         loading: t("tv.episodes.loading"),
         failed: t("tv.episodes.loadFailed"),
+        empty: t("tv.episodes.noEpisodes"),
       },
       seasons: seasons.map((s) => ({ number: s.season_number, label: seasonLabel(s.season_number) })),
       season: shownSeason,

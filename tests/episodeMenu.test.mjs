@@ -4,7 +4,7 @@ import { episodePanels } from "../src/web/episodeMenu.js";
 
 const labels = {
   episodes: "Episodes", seasons: "Seasons", watched: "Watched", unreleased: "Unreleased",
-  playing: "Playing", loading: "Loading", failed: "Failed",
+  playing: "Playing", loading: "Loading", failed: "Failed", empty: "Empty",
 };
 const seasons = [{ number: 1, label: "Season 1" }, { number: 2, label: "Season 2" }];
 const build = (overrides = {}) => episodePanels({
@@ -64,6 +64,8 @@ test("several seasons show the list even for a one-episode season, with load sta
   assert.equal(loading[0].status, "Loading");
   assert.deepEqual(summary(loading[0].items), [{ key: "season", label: "Season 1", submenu: "seasons" }]);
   assert.equal(build({ seasons, episodes: [], failed: true })[0].status, "Failed");
+  assert.equal(build({ seasons, episodes: [] })[0].status, "Empty");
+  assert.equal(build({ seasons, episodes: [{ episode_number: 1 }] })[0].status, undefined);
   assert.equal(build({ seasons, episodes: [{ episode_number: 1 }] })[0].items.length, 2);
 });
 

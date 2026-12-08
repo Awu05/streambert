@@ -21,9 +21,10 @@ test("choosing items", () => {
   // Another episode plays and the panel closes; the one playing does nothing
   assert.deepEqual(itemOutcome({}), { select: true, go: "close" });
   assert.deepEqual(itemOutcome({ selected: true }), { select: false, go: "stay" });
-  // A season shows its episodes; the season already shown goes back to them too
+  // A season shows its episodes; the season already shown runs again (a
+  // failed load retries) and goes back to them too
   assert.deepEqual(itemOutcome({ next: "episodes" }), { select: true, go: "episodes" });
-  assert.deepEqual(itemOutcome({ selected: true, next: "episodes" }), { select: false, go: "episodes" });
+  assert.deepEqual(itemOutcome({ selected: true, next: "episodes" }), { select: true, go: "episodes" });
   assert.deepEqual(itemOutcome({ keepOpen: true }), { select: true, go: "stay" });
   assert.deepEqual(itemOutcome({ href: "x" }), { select: true, go: "stay" });
   assert.deepEqual(itemOutcome({ selected: true, toggle: true }), { select: true, go: "close" });

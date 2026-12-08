@@ -9,7 +9,9 @@ export function episodePanels({
   const several = seasons.length > 1;
   if (!several && !(episodes?.length > 1)) return null;
   const seasonLabel = seasons.find(({ number }) => number === season)?.label;
-  const status = failed ? labels.failed : episodes === null ? labels.loading : undefined;
+  const status = failed ? labels.failed
+    : episodes === null ? labels.loading
+      : episodes.length === 0 ? labels.empty : undefined;
   const episodesMenu = {
     id: "episodes",
     label: labels.episodes,

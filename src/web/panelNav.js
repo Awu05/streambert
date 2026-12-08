@@ -12,8 +12,9 @@ export function panelBackTarget(panel, menus, ownButton = []) {
 // { go } the panel to show next ("close", "stay" or a menu id).
 export function itemOutcome(item) {
   if (item.submenu) return { select: false, go: item.submenu };
+  // A `next` item runs again when chosen while selected, e.g. to retry
+  if (item.next) return { select: true, go: item.next };
   const select = !item.selected || !!item.toggle;
-  if (item.next) return { select, go: item.next };
   if (!select) return { select, go: "stay" };
   return { select, go: item.keepOpen || item.href ? "stay" : "close" };
 }
