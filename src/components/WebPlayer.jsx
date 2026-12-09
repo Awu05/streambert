@@ -8,6 +8,8 @@ import {
   hlsBandwidthConfig, hlsDeviceConfig, isLowEndPlaybackDevice, saveBandwidthEstimate,
   screenLevelCap, screenPixelHeight,
 } from "../web/hlsStart";
+import { createPlaybackStats } from "../web/playbackStats";
+import PlaybackStatsOverlay from "./PlaybackStatsOverlay";
 import { mapPlayerKey } from "../web/playerKeys";
 import { itemOutcome, panelBackTarget } from "../web/panelNav";
 import { isAndroidApp } from "../web/androidApp";
@@ -149,6 +151,8 @@ function Player({
   const hls = useRef(null);
   const dash = useRef(null);
   const dashFixedHeight = useRef(0);
+  const playbackStats = useRef(null);
+  const [showStats, setShowStats] = useState(false);
   const callbacks = useRef({});
   callbacks.current = { onProgress, onEnded, onError, t };
   const resume = useRef(startAt);
@@ -309,6 +313,10 @@ function Player({
     setLevels([]);
     setQuality(-1);
     setDashTracks(EMPTY_TRACKS);
+    const stats = createPlaybackStats();
+    playbackStats.current = stats;
+    const stallStarted = () => { if (!video.seeking && video.currentTime > 0) stats.stallStarted(); };
+    const stallEnded = () => stats.stallEnded();
     const report = () => callbacks.current.onProgress?.({ currentTime: video.currentTime, duration: video.duration });
     // The parent's onProgress belongs to one episode. When the next stream
     // replaces this one, the parent has already moved on, so this stream's
@@ -416,14 +424,24 @@ function Player({
         // 10 s). Nothing is saved on teardown: the estimate then mostly
         // reflects the last seconds, often a dip the user left over.
         let lastSaved = 0;
-        instance.on(Hls.Events.FRAG_BUFFERED, (_event, { frag }) => {
+        instance.on(Hls.Events.FRAG_BUFFERED, (_event, { frag, stats: loadStats }) => {
           if (frag.type !== "main" || frag.sn === "initSegment") return;
+          stats.chunk(loadStats, frag.duration);
           const now = Date.now();
           if (now - lastSaved < 10_000) return;
           lastSaved = now;
           saveBandwidthEstimate(instance.bandwidthEstimate);
         });
+        const clock = () => formatTime(video.currentTime);
+        instance.on(Hls.Events.LEVEL_SWITCHED, (_event, { level }) => {
+          const height = instance.levels[level]?.height;
+          stats.event(`${clock()} quality → ${height ? `${height}p` : `level ${level}`}`);
+        });
+        instance.on(Hls.Events.FPS_DROP_LEVEL_CAPPING, (_event, { droppedLevel }) => {
+          stats.event(`${clock()} too many dropped frames at ${instance.levels[droppedLevel]?.height ?? droppedLevel}p, quality capped`);
+        });
         instance.on(Hls.Events.ERROR, (_event, error) => {
+          stats.event(`${clock()} ${error.fatal ? "fatal " : ""}${error.details}`);
           if (!error.fatal) return;
           const status = error.response?.code ? ` (HTTP ${error.response.code})` : "";
           callbacks.current.onError?.("The stream could not play. Try another source.", `hls.js: ${error.details}${status}`);
@@ -464,6 +482,9 @@ function Player({
     for (const name of bufferEvents) video.addEventListener(name, updateBuffered);
     const bufferTimer = setInterval(updateBuffered, 1000);
     video.addEventListener("loadedmetadata", onMetadata);
+    video.addEventListener("waiting", stallStarted);
+    video.addEventListener("playing", stallEnded);
+    video.addEventListener("pause", stallEnded);
     video.addEventListener("pause", report);
     video.addEventListener("ended", ended);
     return () => {
@@ -474,6 +495,9 @@ function Player({
       clearTimeout(hintTimer.current);
       for (const name of bufferEvents) video.removeEventListener(name, updateBuffered);
       video.removeEventListener("loadedmetadata", onMetadata);
+      video.removeEventListener("waiting", stallStarted);
+      video.removeEventListener("playing", stallEnded);
+      video.removeEventListener("pause", stallEnded);
       video.removeEventListener("pause", report);
       video.removeEventListener("ended", ended);
       reportOwn?.({ currentTime: video.currentTime, duration: video.duration });
@@ -738,7 +762,11 @@ function Player({
       items,
     });
   }
-  const optionMenus = [...playerMenus, ...menus];
+  const optionMenus = [...playerMenus, ...menus, {
+    id: "playback-stats", label: t("player.playbackStats"),
+    value: t(showStats ? "player.on" : "player.off"),
+    onSelect: () => setShowStats((value) => !value),
+  }];
   const allMenus = [...optionMenus, ...(episodePanels || [])];
   const inEpisodePanels = !!episodePanels?.some((menu) => menu.id === panel);
 
@@ -850,6 +878,7 @@ function Player({
       {selected && !pictureInPicture.native && caption && <div className="web-player-caption" aria-live="polite"
         style={{ bottom: captionBottom, fontSize: captionSize }}><span>{caption}</span></div>}
       {overlay}
+      {showStats && <PlaybackStatsOverlay videoRef={videoRef} hlsRef={hls} statsRef={playbackStats} kind={kind} />}
       {hint && <div className="web-player-hint" role="status">{hint}</div>}
       {showSkip && (
         <button ref={attachSkipButton} className="btn btn-secondary web-player-skip" onClick={skipCurrentSegment}>

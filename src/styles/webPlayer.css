@@ -181,6 +181,14 @@ body.tv-remote .web-player :focus-visible { outline-width: 5px; }
   font-size: 14px;
 }
 .web-player-hint { max-width: calc(100% - 2.5rem); }
+/* Playback stats (Options): plain box, no blur, so it costs little on weak devices */
+.web-player-stats {
+  position: absolute; z-index: 1; top: calc(max(1rem, env(safe-area-inset-top)) + 4rem); left: 1.25rem;
+  max-width: calc(100% - 2.5rem); padding: .5rem .75rem; pointer-events: none;
+  background: rgba(0, 0, 0, .8); border-radius: var(--radius);
+  font: 13px/1.5 ui-monospace, monospace; color: #fff;
+}
+.web-player-stats span { color: #9ad; }
 .web-player-next .btn { padding: 8px 16px; }
 .web-player-skip {
   position: absolute; z-index: 2; top: calc(max(1rem, env(safe-area-inset-top)) + 4rem);
