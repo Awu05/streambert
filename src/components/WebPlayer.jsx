@@ -165,6 +165,7 @@ function Player({
   const hintTimer = useRef(null);
   const lastDown = useRef(null);
   const pointerType = useRef("mouse");
+  const keyboardInput = useRef(false);
   const returnTo = useRef(null);
   const [controls, setControls] = useState(true);
   const [paused, setPaused] = useState(true);
@@ -268,14 +269,14 @@ function Player({
     clearTimeout(hideTimer.current);
     hideTimer.current = setTimeout(() => {
       setControls(false);
-      // With a remote, a focused control keeps the bars on screen
-      // (:focus-within), so after any button press they would stay drawn over
-      // the video for the rest of the episode: weak TV sticks then drop
-      // frames. While playing, hand the focus back to the video, where Up
-      // brings the bar back and OK plays or pauses. (Keyboard and screen
-      // reader users keep their place.)
+      // A focused control keeps the bars on screen (:focus-within), so after
+      // any click or button press they would stay drawn over the video for
+      // the rest of the episode (and weak TV sticks drop frames). While
+      // playing, hand the focus back to the video, where Up brings the bar
+      // back and OK plays or pauses. (Keyboard and screen reader users keep
+      // their place.)
       const active = container.current?.ownerDocument.activeElement;
-      if (document.body.classList.contains("tv-remote") &&
+      if ((document.body.classList.contains("tv-remote") || !keyboardInput.current) &&
         videoRef.current && !videoRef.current.paused && !panelRef.current &&
         active?.closest(".web-player-top, .web-player-controls") && container.current.contains(active)) {
         container.current.focus();
@@ -771,6 +772,7 @@ function Player({
   const inEpisodePanels = !!episodePanels?.some((menu) => menu.id === panel);
 
   function handleKey(event) {
+    keyboardInput.current = true;
     showControls();
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const { key, target } = event;
@@ -857,7 +859,7 @@ function Player({
       data-floating={pictureInPicture.floating}
       data-idle={!visible} aria-label={title} style={accent ? { "--wp-accent": accent } : undefined}
       onKeyDown={handleKey} onPointerMove={showControls} onClickCapture={unmuteOnClick}
-      onPointerDown={(event) => { pointerType.current = event.pointerType; }}>
+      onPointerDown={(event) => { pointerType.current = event.pointerType; keyboardInput.current = false; }}>
       <video ref={videoRef} playsInline preload="metadata" onClick={handleVideoClick}
         onTimeUpdate={updateAt} onDurationChange={() => {
           const next = videoRef.current.duration;
