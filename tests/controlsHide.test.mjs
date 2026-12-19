@@ -11,32 +11,55 @@ const { default: WebPlayer } = await import("../src/components/WebPlayer.jsx");
 
 afterEach(cleanup);
 
-function playing() {
+// assert.equal on DOM nodes prints a huge diff on failure: compare identity
+const focused = (element) => element.ownerDocument.activeElement === element;
+
+function playing(t) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const { container } = render(h(WebPlayer, {
     src: "http://localhost/video.mp4", kind: "mp4", streamId: "s", startAt: 0, title: "Movie", onClose() {},
   }));
   const video = container.ownerDocument.querySelector("video");
   Object.defineProperty(video, "paused", { configurable: true, value: false });
   fireEvent(video, new window.Event("play"));
-  return { player: container.querySelector("[data-web-player]"), control: screen.getByRole("button", { name: "Mute" }) };
+  const control = screen.getByRole("button", { name: "Mute" });
+  return { player: container.querySelector("[data-web-player]"), control };
 }
 
-test("a control clicked with the mouse gives the focus back, so the bars hide", async () => {
-  const { player, control } = playing();
+function waitForHide(t) {
+  act(() => t.mock.timers.tick(3000));
+}
+
+test("a control clicked with the mouse gives the focus back, so the bars hide", (t) => {
+  const { player, control } = playing(t);
   fireEvent.pointerDown(control);
   control.focus();
-  assert.ok(control.ownerDocument.activeElement === control);
-  await act(() => new Promise((resolve) => setTimeout(resolve, 3100)));
-  assert.ok(player.ownerDocument.activeElement === player, "focus is back on the video");
+  assert.ok(focused(control));
+  waitForHide(t);
+  assert.ok(focused(player), "focus is back on the video");
   assert.equal(player.dataset.idle, "true");
 });
 
-test("a control reached with the keyboard keeps the focus", async () => {
-  const { player, control } = playing();
+test("a key pressed on a clicked control doesn't keep the bars up", (t) => {
+  const { player, control } = playing(t);
   fireEvent.pointerDown(control);
   control.focus();
-  assert.ok(control.ownerDocument.activeElement === control);
-  fireEvent.keyDown(control, { key: "Tab" });
-  await act(() => new Promise((resolve) => setTimeout(resolve, 3100)));
-  assert.ok(player.ownerDocument.activeElement === control, "focus stays on the control");
+  fireEvent.keyDown(control, { key: " " });
+  waitForHide(t);
+  assert.ok(focused(player), "focus is back on the video");
+});
+
+test("a control reached with the keyboard keeps the focus", (t) => {
+  const { control } = playing(t);
+  fireEvent.keyDown(control.ownerDocument.activeElement, { key: "Tab" });
+  control.focus();
+  waitForHide(t);
+  assert.ok(focused(control), "focus stays on the control");
+});
+
+test("a control focused without a pointer or key (screen reader) keeps the focus", (t) => {
+  const { control } = playing(t);
+  control.focus();
+  waitForHide(t);
+  assert.ok(focused(control), "focus stays on the control");
 });
