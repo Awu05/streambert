@@ -438,8 +438,8 @@ test("held Up on the Next episode prompt doesn't bring the bars back", (t) => {
 });
 
 // A real mouse click: the browser focuses the control, and counts the click in `detail`
-const pressWithMouse = (target) => {
-  fireEvent.pointerDown(target);
+const pressWithMouse = (target, pointerType = "mouse") => {
+  fireEvent.pointerDown(target, { pointerType });
   act(() => target.focus());
   fireEvent.click(target, { detail: 1 });
 };
@@ -501,11 +501,11 @@ test("a control pressed with a key or remote keeps the focus, so arrows still mo
 });
 
 // Chrome's picture-in-picture: the whole player moves to a window of its own
-async function floatingPlayer(t) {
+async function floatingPlayer(t, props) {
   const frame = window.document.body.appendChild(window.document.createElement("iframe"));
   const popup = frame.contentWindow;
   window.documentPictureInPicture = { requestWindow: async () => popup };
-  const { player } = playing(t);
+  const { player } = playing(t, props);
   t.after(() => { cleanup(); delete window.documentPictureInPicture; frame.remove(); });
   const video = seekable(player);
   Object.defineProperty(video, "readyState", { configurable: true, value: 4 });
@@ -523,6 +523,10 @@ async function floatingPlayer(t) {
 test("Left and Right seek in the picture-in-picture window, and back in the page after it closes", async (t) => {
   const { player, video, popup } = await floatingPlayer(t);
   assertArrowsSeek(player, video);
+  // The player covers the page again, with the button that had the focus
+  const pageButton = window.document.body.appendChild(window.document.createElement("button"));
+  t.after(() => pageButton.remove());
+  pageButton.focus();
   act(() => { popup.dispatchEvent(new popup.Event("pagehide")); });
   assert.ok(player.ownerDocument === window.document);
   video.currentTime = 100;
@@ -558,4 +562,63 @@ test("player keys pressed in the page drive the picture-in-picture player", asyn
   act(() => { popup.dispatchEvent(new popup.Event("pagehide")); });
   press(body, "ArrowRight");
   assert.equal(video.currentTime, 100, "only while in picture-in-picture");
+});
+
+test("a dialog open when picture-in-picture closes keeps the focus", async (t) => {
+  const { popup } = await floatingPlayer(t);
+  const dialog = window.document.body.appendChild(window.document.createElement("div"));
+  t.after(() => dialog.remove());
+  dialog.setAttribute("role", "dialog");
+  const field = dialog.appendChild(window.document.createElement("input"));
+  field.focus();
+  act(() => { popup.dispatchEvent(new popup.Event("pagehide")); });
+  assert.ok(focused(field));
+});
+
+test("Back in the picture-in-picture window doesn't end the video", async (t) => {
+  let closed = 0;
+  const { player } = await floatingPlayer(t, { onClose() { closed++; } });
+  for (const key of ["Escape", "Backspace"]) fireEvent.keyDown(player.ownerDocument.activeElement, { key });
+  assert.equal(closed, 0);
+});
+
+for (const key of ["Escape", "Backspace"]) {
+  test(`after a click on a control, the first ${key} doesn't leave the player`, (t) => {
+    let closed = 0;
+    const { player, control } = playing(t, { onClose() { closed++; } });
+    const press = () => fireEvent.keyDown(player.ownerDocument.activeElement, { key });
+    pressWithMouse(control);
+    press();
+    assert.equal(closed, 0);
+    press();
+    assert.equal(closed, 1);
+  });
+}
+
+test("Escape leaves the player at once when the bars have hidden since the click, or the picture was clicked", (t) => {
+  let closed = 0;
+  const { player, control } = playing(t, { onClose() { closed++; } });
+  const press = () => fireEvent.keyDown(player.ownerDocument.activeElement, { key: "Escape" });
+  pressWithMouse(control);
+  waitForHide(t);
+  press();
+  assert.equal(closed, 1);
+  pressWithMouse(control);
+  // The browser focuses the player when its picture is clicked
+  fireEvent.pointerDown(player.querySelector("video"), { pointerType: "mouse" });
+  act(() => player.focus());
+  fireEvent.click(player.querySelector("video"), { detail: 1 });
+  press();
+  assert.equal(closed, 2);
+});
+
+test("a tapped control keeps the focus, for screen readers", (t) => {
+  const { control } = playing(t);
+  pressWithMouse(control, "touch");
+  assert.ok(focused(control));
+  // A screen reader's click can also come without a press, after a mouse click
+  pressWithMouse(control);
+  act(() => control.focus());
+  fireEvent.click(control, { detail: 1 });
+  assert.ok(focused(control));
 });

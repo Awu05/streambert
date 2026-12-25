@@ -185,6 +185,10 @@ function Player({
   const lastDown = useRef(null);
   const pointerType = useRef("mouse");
   const pressedInPanel = useRef(false);
+  const pressedWithMouse = useRef(false);
+  // A clicked control gave its focus to the video: the next Back still steps
+  // out of the control, rather than out of the player
+  const backLeavesControl = useRef(false);
   // Where the pointer is, and where and when its current move started
   const pointerAt = useRef(null);
   const moveStart = useRef(null);
@@ -311,6 +315,7 @@ function Player({
     // its keys with it. Back on the video, Up brings the bars back.
     const active = container.current.ownerDocument.activeElement;
     const { paused: barsStay } = videoRef.current;
+    if (!barsStay) backLeavesControl.current = false;
     if (panelRef.current?.contains(active)) {
       const opener = container.current.querySelector('.web-player-bar [aria-expanded="true"]');
       (barsStay && opener ? opener : container.current).focus();
@@ -352,10 +357,11 @@ function Player({
     container.current?.focus();
     return () => clearTimeout(hideTimer.current);
   }, []);
-  // Moving the player to its picture-in-picture window, or back, drops its focus
+  // Moving the player to its picture-in-picture window, or back, drops its
+  // focus. Back over the page it takes the focus from whatever it covers.
   useEffect(() => {
-    const { activeElement, body } = container.current.ownerDocument;
-    if (!activeElement || activeElement === body) container.current.focus();
+    const { activeElement } = container.current.ownerDocument;
+    if (!activeElement?.closest('dialog, [role="dialog"], [class*="overlay"]')) container.current.focus();
   }, [pictureInPicture.floating]);
   // While in picture-in-picture, the seek and pause keys also work from the page
   useEffect(() => {
@@ -779,14 +785,21 @@ function Player({
   }
   function handleClick({ target, detail }) {
     closePanelOnOutsideClick(target);
-    // After a mouse click or tap, Left/Right seek instead of moving between
-    // controls. Clicks made with a key or a TV remote (detail 0) keep the focus.
-    if (detail > 0 && !panelRef.current?.contains(target.ownerDocument.activeElement)) container.current.focus();
+    // After a mouse click, Left/Right seek instead of moving between controls.
+    // Clicks made with a key or a TV remote (detail 0) keep the focus, and so
+    // do taps: a screen reader's look the same, and would lose its place.
+    const { activeElement } = target.ownerDocument;
+    if (detail > 0 && pressedWithMouse.current && !panelRef.current?.contains(activeElement)) {
+      backLeavesControl.current = activeElement !== container.current;
+      container.current.focus();
+    }
+    pressedWithMouse.current = false;
     // A click counts as activity, also when the mouse itself keeps still
     showControls();
   }
   function handlePointerDown({ target, pointerType: type }) {
     pointerType.current = type;
+    pressedWithMouse.current = type === "mouse";
     pressedInPanel.current = !!panelRef.current?.contains(target);
   }
   function panelBack() {
@@ -925,6 +938,9 @@ function Player({
       fullscreen();
       return;
     }
+    const isBack = BACK_KEYS.includes(key);
+    const leavesControl = isBack && backLeavesControl.current && !isAndroidApp();
+    if (isBack) backLeavesControl.current = false;
     // Focus on the video itself: remote shortcuts.
     if (target === container.current) {
       const mapped = mapPlayerKey(event, { lastDownAt: lastDown.current, now: Date.now() }, { downExits: !isAndroidApp() });
@@ -940,13 +956,15 @@ function Player({
         flushSync(() => setControls(true));
         (skipButton.current || playButton.current)?.focus();
       }
-      if (mapped.action === "exit") onClose();
+      // The floating window has the focus from the start: Back there isn't
+      // meant to end the video
+      if (mapped.action === "exit" && !leavesControl && !(isBack && pictureInPicture.floating)) onClose();
       if (mapped.action === "hintExit") showHint("Press ↓ again to exit", 1900);
       return;
     }
     // Focus on a control or in the Options panel: arrows move, Back steps out.
     const inPanel = !!panelRef.current?.contains(target);
-    if (BACK_KEYS.includes(key) && !event.repeat) {
+    if (isBack && !event.repeat) {
       event.preventDefault();
       event.stopPropagation();
       if (inPanel) panelBack();
