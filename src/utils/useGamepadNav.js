@@ -16,13 +16,13 @@ const DIRECTION_KEYS = { up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", ri
 // The browser player moves the focus itself, as for a TV remote: with its bars
 // hidden, spatial navigation would find only the page behind it. False when no
 // player is open, or a dialog is open over it.
-export function sendKeyToPlayer(key) {
+export function sendKeyToPlayer(key, repeat = false) {
   const player = document.querySelector("[data-web-player]");
   if (!player || hasActiveOverlay()) return false;
   const focused = () => (player.contains(document.activeElement) ? document.activeElement : player);
   const target = focused();
   if (key === "Enter" && target !== player) target.click();
-  else target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  else target.dispatchEvent(new KeyboardEvent("keydown", { key, repeat, bubbles: true, cancelable: true }));
   const next = focused();
   if (next === player) clearGamepadFocus();
   else setGamepadFocus(next);
@@ -53,8 +53,8 @@ export function useGamepadNav({ enabled, onBack, onOpenSearch }) {
   useGamepadLoop(
     {
       onConnectionChange: setConnected,
-      onDirection: (dir) => {
-        if (sendKeyToPlayer(DIRECTION_KEYS[dir])) return;
+      onDirection: (dir, held) => {
+        if (sendKeyToPlayer(DIRECTION_KEYS[dir], held)) return;
         ensureInitialFocus();
         moveGamepadFocus(dir);
       },

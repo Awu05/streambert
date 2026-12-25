@@ -45,7 +45,8 @@ function readFirstPad() {
  * @param {object} handlers
  *   onButtonDown(buttonIndex)
  *   onButtonUp(buttonIndex)
- *   onDirection('up'|'down'|'left'|'right')  fires on press + auto-repeat
+ *   onDirection('up'|'down'|'left'|'right', held)  fires on press, then
+ *     repeats with held = true
  *   onConnectionChange(connected)
  * @param {() => boolean} [isActive] gate re-checked every frame; button/dir
  *   edges are only dispatched while it returns true (connection state is
@@ -58,11 +59,21 @@ export function startGamepadLoop(handlers, isActive) {
   let prevButtons = [];
   let wasConnected = false;
   let dirState = null; // { dir, next }
+  let padIndex = null;
+  let centred = []; // per axis
 
   const markConnected = (v) => {
     if (wasConnected === v) return;
     wasConnected = v;
     onConnectionChange?.(v);
+  };
+
+  // Wheels, joysticks and worn sticks can rest off-centre: an axis counts only
+  // once it has been seen centred
+  const readAxis = (pad, i) => {
+    const value = pad.axes[i] || 0;
+    if (Math.abs(value) <= AXIS_DEADZONE) centred[i] = true;
+    return centred[i] ? value : 0;
   };
 
   const tick = () => {
@@ -73,7 +84,12 @@ export function startGamepadLoop(handlers, isActive) {
       markConnected(false);
       prevButtons = [];
       dirState = null;
+      padIndex = null;
       return;
+    }
+    if (pad.index !== padIndex) {
+      padIndex = pad.index;
+      centred = [];
     }
     markConnected(true);
 
@@ -90,8 +106,8 @@ export function startGamepadLoop(handlers, isActive) {
     }
 
     // ── D-pad + left stick → direction, with delay + repeat while held ────
-    const lx = pad.axes[0] || 0;
-    const ly = pad.axes[1] || 0;
+    const lx = readAxis(pad, 0);
+    const ly = readAxis(pad, 1);
     let dir = null;
     if (pad.buttons[BTN.UP]?.pressed || ly < -AXIS_DEADZONE) dir = "up";
     else if (pad.buttons[BTN.DOWN]?.pressed || ly > AXIS_DEADZONE)
@@ -105,10 +121,10 @@ export function startGamepadLoop(handlers, isActive) {
     if (dir) {
       if (!dirState || dirState.dir !== dir) {
         dirState = { dir, next: now + DIR_REPEAT_DELAY };
-        if (active) onDirection?.(dir);
+        if (active) onDirection?.(dir, false);
       } else if (now >= dirState.next) {
         dirState.next = now + DIR_REPEAT_RATE;
-        if (active) onDirection?.(dir);
+        if (active) onDirection?.(dir, true);
       }
     } else {
       dirState = null;
@@ -140,7 +156,7 @@ export function useGamepadLoop(handlers, isActive, enabled = true) {
       {
         onButtonDown: (i) => handlersRef.current.onButtonDown?.(i),
         onButtonUp: (i) => handlersRef.current.onButtonUp?.(i),
-        onDirection: (d) => handlersRef.current.onDirection?.(d),
+        onDirection: (d, held) => handlersRef.current.onDirection?.(d, held),
         onConnectionChange: (c) =>
           handlersRef.current.onConnectionChange?.(c),
       },
