@@ -83,6 +83,14 @@ function positiveDuration(value) {
   return Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
+// The segments to mark on the seek bar, in time order.
+export function timelineSections(segments, duration) {
+  if (!Number.isFinite(duration) || duration <= 0) return [];
+  return normalizeSegments(segments, duration)
+    .map(({ kind, startTime, endTime }) => ({ kind, startTime, endTime: Math.min(endTime ?? duration, duration) }))
+    .sort((a, b) => a.startTime - b.startTime);
+}
+
 export function activeSkipSegment(segments, time, duration, { automatic = false } = {}) {
   if (!Number.isFinite(duration) || duration <= 0) return undefined;
   for (const segment of segments) {

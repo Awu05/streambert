@@ -122,6 +122,8 @@
     "bufferedAhead": "Buffered ahead: {{time}}",
     "skipIntro": "Skip Intro",
     "skipEnding": "Skip Ending",
+    "sectionIntro": "Intro",
+    "sectionEnding": "Ending",
     "quality": "Quality",
     "qualityAuto": "Auto",
     "playbackStats": "Playback stats",

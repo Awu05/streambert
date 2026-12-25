@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { bufferedAhead, bufferedRanges } from "../web/bufferedRanges";
@@ -17,7 +17,7 @@ import { itemOutcome, panelBackTarget } from "../web/panelNav";
 import { isAndroidApp } from "../web/androidApp";
 import { pickInDirection } from "../utils/gamepadSpatialNav";
 import { trackLanguage } from "../web/subtitleLabel";
-import { activeSkipSegment, fetchSkipSegments, hasReachedCredits, skipSegmentChanged } from "../web/skipSegments";
+import { activeSkipSegment, fetchSkipSegments, hasReachedCredits, skipSegmentChanged, timelineSections } from "../web/skipSegments";
 import { storage, STORAGE_KEYS } from "../utils/storage";
 import { usePictureInPicture } from "../web/usePictureInPicture";
 import { usePictureBox, useSubtitles } from "../web/usePlayerSubtitles";
@@ -226,6 +226,7 @@ function Player({
   const hasSkipMedia = Boolean(tmdbId || malId);
   const lookupDuration = Math.round(duration);
   const skipSegment = activeSkipSegment(skipSegments, at, duration);
+  const sections = useMemo(() => timelineSections(skipSegments, duration), [skipSegments, duration]);
   // "Next episode" on screen near the end (credits, or the last minute), so a
   // TV remote can go on without pausing to reach the control bar
   const remaining = duration - at;
@@ -1073,6 +1074,23 @@ function Player({
                 }} />
               ))}
               <div className="web-player-seek-played" style={{ width: `${playedPercent}%` }} />
+              {sections.map(({ kind, startTime, endTime }) => (
+                <span key={`${kind}-${startTime}`} className="web-player-seek-section" style={{
+                  left: `${startTime / duration * 100}%`,
+                  width: `${(endTime - startTime) / duration * 100}%`,
+                }} />
+              ))}
+            </div>
+            <div className="web-player-seek-labels" aria-hidden="true">
+              {sections.filter(({ kind }, index) => sections.findIndex((other) => other.kind === kind) === index)
+                .map(({ kind, startTime, endTime }) => (
+                  // Grows towards the middle of the bar, so it never runs off the end
+                  <span key={kind} className="web-player-seek-label" style={startTime + endTime < duration
+                    ? { left: `${startTime / duration * 100}%` }
+                    : { right: `${(duration - endTime) / duration * 100}%` }}>
+                    {t(kind === "intro" ? "player.sectionIntro" : "player.sectionEnding")}
+                  </span>
+                ))}
             </div>
             <input type="range" aria-label="Seek" data-seek min="0" max={duration || 1} step="0.1"
               value={Math.min(at, duration)} disabled={!duration}
