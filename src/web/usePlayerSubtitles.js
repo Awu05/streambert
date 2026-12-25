@@ -1,17 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { trackLanguage } from "./subtitleLabel";
+import { baseLanguage } from "./subtitleLabel";
 
 // The cue's plain text, without WebVTT markup such as <i> or <b>.
 const cueText = (cue) => (cue.getCueAsHTML ? cue.getCueAsHTML().textContent : cue.text || "").trim();
 const isCaption = (track) => track.kind === "captions" || track.kind === "subtitles";
 const FILE_TRACKS = "track[data-player-subtitle]";
-
-// "eng" and "en-US" → "en"; null when unknown
-function baseLanguage(code) {
-  const value = trackLanguage(code);
-  if (value === "und") return null;
-  try { return new Intl.Locale(value).language; } catch { return value.toLowerCase(); }
-}
 
 // What the user chose, as { off, track }, applied to the tracks there are now.
 // The next episode has other files, so the track is found again by its name (and
@@ -28,7 +21,10 @@ function chosenTrack(tracks, { off, track }) {
     ?? tracks.find((entry) => entry.default);
 }
 
-/** `savedChoice`: a ref that keeps the user's choice when the player is replaced. */
+/**
+ * `savedChoice`: a ref that keeps the user's choice when the player is replaced.
+ * It can start as { off: false, track: { lang } }, the language to begin with.
+ */
 export function useSubtitles(videoRef, subtitles, pickedSubtitle, nativePictureInPicture, dashRef, dashTracks, savedChoice) {
   const [choice, setChoice] = useState(() => savedChoice?.current ?? NO_CHOICE);
   useEffect(() => { if (savedChoice) savedChoice.current = choice; }, [choice, savedChoice]);

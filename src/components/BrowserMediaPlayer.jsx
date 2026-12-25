@@ -5,7 +5,7 @@ import { fetchImdbId, fetchKinopoiskId, webSourceChoices } from "../utils/api";
 import { recordProgress } from "../utils/progressTracking";
 import { storage, secureStorage, STORAGE_KEYS } from "../utils/storage";
 import { apiRequest, getClientId } from "../web/bridge";
-import { languageLabel } from "../web/subtitleLabel";
+import { baseLanguage, languageLabel } from "../web/subtitleLabel";
 import { useExternalPlayerMenu } from "./ExternalPlayerMenu";
 import HiAnimeLoader from "./HiAnimeLoader";
 import WebPlayer from "./WebPlayer";
@@ -80,7 +80,8 @@ export default function BrowserMediaPlayer({
   const [showSources, setShowSources] = useState(false);
   const [status, setStatus] = useState({ mode: "loading" });
   const [customTracks, setCustomTracks] = useState([]);
-  const subtitleChoice = useRef(null);
+  // Subtitles start on, in the preferred language
+  const subtitleChoice = useRef({ off: false, track: { lang: storage.get(STORAGE_KEYS.SUBTITLE_LANG) || "en" } });
   const marked = useRef(false);
   const savedPosition = () => storage.get("dlTime_" + progressKey) || 0;
   const progressStart = useRef(savedPosition());
@@ -186,9 +187,11 @@ export default function BrowserMediaPlayer({
   if (status.mode === "ready" || carryOver) {
     const shown = carryOver ? lastReady.current : status;
     const { stream } = shown;
+    // Without the preferred language: one that may be it, or else English
+    const fallback = stream.subtitles.find(({ lang }) => !baseLanguage(lang)) ??
+      stream.subtitles.find(({ lang }) => baseLanguage(lang) === "en");
     const subtitles = [
-      // HiAnime streams are subtitled releases, so their subtitles start on (as on desktop).
-      ...stream.subtitles.map((track) => ({ ...track, label: languageLabel(track.lang), default: hianime })),
+      ...stream.subtitles.map((track) => ({ ...track, label: languageLabel(track.lang), default: track === fallback })),
       ...customTracks,
     ];
     const menus = [
