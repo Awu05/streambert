@@ -80,6 +80,7 @@ export default function BrowserMediaPlayer({
   const [showSources, setShowSources] = useState(false);
   const [status, setStatus] = useState({ mode: "loading" });
   const [customTracks, setCustomTracks] = useState([]);
+  const subtitleChoice = useRef(null);
   const marked = useRef(false);
   const savedPosition = () => storage.get("dlTime_" + progressKey) || 0;
   const progressStart = useRef(savedPosition());
@@ -186,8 +187,7 @@ export default function BrowserMediaPlayer({
     const shown = carryOver ? lastReady.current : status;
     const { stream } = shown;
     const subtitles = [
-      // HiAnime streams are subtitled releases, so their subtitles start on (as on desktop).
-      ...stream.subtitles.map((track) => ({ ...track, label: languageLabel(track.lang), default: hianime })),
+      ...stream.subtitles.map((track) => ({ ...track, label: languageLabel(track.lang) })),
       ...customTracks,
     ];
     const menus = [
@@ -219,6 +219,7 @@ export default function BrowserMediaPlayer({
     return createPortal(<WebPlayer streamId={stream.streamId}
       src={stream.src} kind={stream.kind} startAt={progressStart.current} subtitles={subtitles}
       pickedSubtitle={customTracks[customTracks.length - 1]}
+      subtitleLanguage={subtitleLang || "en"} subtitleChoice={subtitleChoice}
       skipMedia={{ tmdbId: itemId, mediaType, season: tmdbSeason, episode: tmdbEpisode,
         malId: stream.animeEpisode?.malId, animeEpisode: stream.animeEpisode?.number }}
       title={title} accent={accent} onClose={onClose}

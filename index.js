@@ -319,7 +319,6 @@ if (serverConfig.enabled) {
   const hub = createEventHub();
   const capture = createHiddenPageCapture({
     BrowserWindow, clickPlayDeep: remoteKeys.clickPlayDeep, buildCleanUserAgent,
-    extractSubtitleLang: subtitlesIpc.extractSubtitleLang,
   });
   const runtime = createServerRuntime({
     config: serverConfig, userData, root: __dirname, hub, openPage: capture.openPage,
@@ -531,7 +530,7 @@ function setupSession(playerSession, trailerSession) {
         if (url.includes(".m3u8")) {
           mw.webContents.send("m3u8-found", url);
         } else if (url.includes(".vtt")) {
-          const { extractSubtitleLang } = require("./src/ipc/subtitles");
+          const { extractSubtitleLang } = require("./src/shared/subtitleLanguage.js");
           mw.webContents.send("subtitle-found", {
             url,
             lang: extractSubtitleLang(url),
@@ -571,7 +570,7 @@ function setupSourceTesting() {
   const partition = "source-test";
   const capture = createHiddenPageCapture({
     BrowserWindow, clickPlayDeep: remoteKeys.clickPlayDeep, buildCleanUserAgent,
-    extractSubtitleLang: subtitlesIpc.extractSubtitleLang, partition,
+    partition,
   });
   const testSession = session.fromPartition(partition);
   testSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));

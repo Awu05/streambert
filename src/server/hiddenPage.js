@@ -6,6 +6,7 @@ const { fetchPublic } = require("./sourceTest");
 const { streamHeaders } = require("./streams");
 
 const { clickFirstScript } = require("../shared/sources.js");
+const { extractSubtitleLang, isOtherVtt, isThumbnailAddress } = require("../shared/subtitleLanguage.js");
 
 function classifyResponse(path, type) {
   if (/\.m3u8$/i.test(path) || /mpegurl/i.test(type)) return "hls";
@@ -17,6 +18,9 @@ function classifyResponse(path, type) {
 
 // Short MP4s (ads, background loops) are skipped; a film is far larger.
 const MIN_MP4_BYTES = 5 * 1024 * 1024;
+const MAX_SUBTITLE_CHECKS = 12;
+// The stream doesn't wait longer than this for the subtitle checks
+const SUBTITLE_CHECK_MS = 1500;
 
 // Full file size from Content-Range ("bytes 0-1/12345") or Content-Length.
 function responseSize(headers = {}) {
@@ -35,7 +39,7 @@ function masterIncludesRendition(text, masterUrl, renditionUrl) {
 }
 
 function createHiddenPageCapture({
-  BrowserWindow, clickPlayDeep, buildCleanUserAgent, extractSubtitleLang,
+  BrowserWindow, clickPlayDeep, buildCleanUserAgent,
   partition = "persist:player", fetchPlaylist = fetchPublic,
 }) {
   const windows = new Map();
@@ -91,7 +95,18 @@ function createHiddenPageCapture({
       if (kind === "dash" || (kind === "mp4" && responseSize(details.responseHeaders) >= MIN_MP4_BYTES)) {
         capture[kind] ??= { media: { url: details.url, kind, headers }, at: Date.now() };
       }
-      if (kind === "vtt") capture.subtitles.set(details.url, extractSubtitleLang(details.url) || "und");
+      if (kind === "vtt" && !capture.subtitles.has(details.url) && !isThumbnailAddress(details.url)) {
+        const lang = extractSubtitleLang(details.url);
+        capture.subtitles.set(details.url, lang);
+        // The address doesn't tell what it is: look inside
+        if (lang === "unknown" && capture.checks.length < MAX_SUBTITLE_CHECKS) {
+          capture.checks.push(fetchPlaylist(details.url, streamHeaders(headers), {
+            signal: capture.probeSignal, maxBytes: MAX_PLAYLIST_BYTES,
+          }).then(async (response) => {
+            if (response.status === 200 && isOtherVtt(await response.text())) capture.subtitles.delete(details.url);
+          }).catch(() => {}));
+        }
+      }
     },
     onError(details) {
       requests.delete(details.id);
@@ -110,7 +125,7 @@ function createHiddenPageCapture({
       const id = wc.id;
       const probes = new AbortController();
       const capture = {
-        subtitles: new Map(), requests: new Set(), hlsCandidates: new Set(),
+        subtitles: new Map(), checks: [], requests: new Set(), hlsCandidates: new Set(),
         probeSignal: AbortSignal.any([signal, probes.signal]),
       };
       windows.set(id, capture);
@@ -143,6 +158,9 @@ function createHiddenPageCapture({
           await delay(100, undefined, { signal });
         }
         if (capture.hls) await delay(1200, undefined, { signal });
+        if (capture.checks.length) {
+          await Promise.race([Promise.all(capture.checks), delay(SUBTITLE_CHECK_MS, undefined, { signal })]);
+        }
         return {
           ...(capture.hlsMaster ?? capture.hls ?? capture.dash?.media ?? capture.mp4.media),
           subtitles: [...capture.subtitles].map(([url, lang]) => ({ url, lang })),

@@ -85,27 +85,6 @@ function extractFirstSubtitleFromZip(buf) {
   return null;
 }
 
-// ── Subtitle language extractor (from URL) ────────────────────────────────────
-
-function extractSubtitleLang(url) {
-  try {
-    const u = new URL(url);
-    for (const param of ["lang", "language", "locale", "sub", "l"]) {
-      const v = u.searchParams.get(param);
-      if (v && v.length >= 2 && v.length <= 20) return v.toLowerCase();
-    }
-    const pathname = u.pathname;
-    const filename = pathname.split("/").filter(Boolean).pop() || "";
-    const fileMatch = filename.match(/[._-]([a-z]{2,3})[._-]?(vtt|srt|ass)?$/i);
-    if (fileMatch) return fileMatch[1].toLowerCase();
-    const segments = pathname.split("/").filter(Boolean);
-    for (const seg of segments.slice(0, -1)) {
-      if (/^[a-z]{2,3}(-[A-Z]{2})?$/.test(seg)) return seg.toLowerCase();
-    }
-  } catch {}
-  return "unknown";
-}
-
 // ── IPC registration ──────────────────────────────────────────────────────────
 
 function register({ getDownloads, saveDownloads }) {
@@ -526,4 +505,4 @@ function register({ getDownloads, saveDownloads }) {
   });
 }
 
-module.exports = { register, extractSubtitleLang };
+module.exports = { register };
