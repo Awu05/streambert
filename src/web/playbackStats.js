@@ -15,6 +15,7 @@ export function createPlaybackStats(now = () => performance.now()) {
   let stalls = 0;
   let stalledFor = 0;
   let stallStart = null;
+  let copiedFrames = 0;
   return {
     // One hls.js FRAG_BUFFERED: { stats: { loaded, loading, parsing, buffering }, frag: { duration } }
     chunk(stats, duration) {
@@ -40,13 +41,17 @@ export function createPlaybackStats(now = () => performance.now()) {
       stalledFor += now() - stallStart;
       stallStart = null;
     },
+    // One video frame copied to the canvas (Play while driving)
+    frameCopied() {
+      copiedFrames += 1;
+    },
     event(text) {
       events.push(text);
       if (events.length > KEEP_EVENTS) events.shift();
     },
     snapshot() {
       const current = stallStart === null ? 0 : now() - stallStart;
-      return { chunks: [...chunks], events: [...events], stalls, stalledMs: stalledFor + current };
+      return { chunks: [...chunks], events: [...events], stalls, stalledMs: stalledFor + current, copiedFrames };
     },
   };
 }
@@ -56,7 +61,7 @@ const ms = (value) => `${Math.round(value)} ms`;
 
 // Lines for the overlay, as [label, value] pairs.
 // `player` = { kind, level: { height, bitrate } | null, auto (undefined: no levels), estimate, bufferAhead,
-// dropped, frames, lowEnd, screenHeight, model }
+// dropped, frames, lowEnd, screenHeight, model, carPlayback, currentTime, paused }
 export function statsLines(snapshot, player) {
   const lines = [];
   lines.push(["Device", `${player.model || "unknown"} · screen ${player.screenHeight || "?"}p · ${player.lowEnd ? "low-end mode" : "normal mode"}`]);
@@ -78,6 +83,9 @@ export function statsLines(snapshot, player) {
   }
   if (player.frames > 0) {
     lines.push(["Dropped frames", `${player.dropped} of ${player.frames} (${(player.dropped / player.frames * 100).toFixed(1)}%)`]);
+  }
+  if (player.carPlayback) {
+    lines.push(["Car canvas", `${snapshot.copiedFrames} frames copied · video at ${player.currentTime.toFixed(1)} s, ${player.paused ? "paused" : "playing"}`]);
   }
   lines.push(["Stalls", `${snapshot.stalls} · ${(snapshot.stalledMs / 1000).toFixed(1)} s total`]);
   for (const event of snapshot.events) lines.push(["Event", event]);
