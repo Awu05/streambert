@@ -715,8 +715,8 @@ function Player({
     showControls();
   }
   // A click outside the open panel closes it, and the clicked control still
-  // does its job. The panels' own buttons close or switch it themselves. A drag that started in the panel (selecting text) isn't a
-  // click outside.
+  // does its job. The panels' own buttons close or switch it themselves. A drag
+  // that started in the panel (selecting text) isn't a click outside.
   function closePanelOnOutsideClick({ target }) {
     if (!panel || pressedInPanel.current) return;
     if ([panelRef, optionsButton, episodesButton].some((ref) => ref.current?.contains(target))) return;
