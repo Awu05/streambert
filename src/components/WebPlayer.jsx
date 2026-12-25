@@ -9,6 +9,7 @@ import {
   screenLevelCap, screenPixelHeight,
 } from "../web/hlsStart";
 import { createPlaybackStats } from "../web/playbackStats";
+import { startCanvasMirror } from "../web/canvasMirror";
 import PlaybackStatsOverlay from "./PlaybackStatsOverlay";
 import { mapPlayerKey } from "../web/playerKeys";
 import { itemOutcome, panelBackTarget } from "../web/panelNav";
@@ -142,6 +143,7 @@ function Player({
   const { t } = useTranslation();
   const container = useRef(null);
   const videoRef = useRef(null);
+  const canvasRef = useRef(null);
   const controlsRef = useRef(null);
   const panelRef = useRef(null);
   const playButton = useRef(null);
@@ -191,6 +193,9 @@ function Player({
     () => storage.get(STORAGE_KEYS.FIXED_QUALITY) === true,
   );
   const [dashTracks, setDashTracks] = useState(EMPTY_TRACKS);
+  const [carPlayback, setCarPlayback] = useState(
+    () => storage.get(STORAGE_KEYS.CAR_PLAYBACK) === true,
+  );
   const [hint, setHint] = useState("");
   const [panel, setPanel] = useState(null);
   const pictureInPicture = usePictureInPicture(videoRef, host, home);
@@ -299,6 +304,13 @@ function Player({
     document.addEventListener("fullscreenchange", update);
     return () => document.removeEventListener("fullscreenchange", update);
   }, []);
+  useEffect(() => {
+    if (!carPlayback) return undefined;
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    if (!video || !canvas) return undefined;
+    return startCanvasMirror(video, canvas);
+  }, [carPlayback, src, kind, streamId]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -645,6 +657,12 @@ function Player({
     const index = pickPreferredLevel(levels, height);
     if (index !== -1) setLevel(index);
   }
+  function toggleCarPlayback() {
+    const next = !carPlayback;
+    setCarPlayback(next);
+    storage.set(STORAGE_KEYS.CAR_PLAYBACK, next);
+    if (next) showHint(t("player.carPlaybackHint"), 4500);
+  }
   function fullscreen() {
     if (pictureInPicture.floating) return;
     if (document.fullscreenElement) void document.exitFullscreen?.();
@@ -767,6 +785,10 @@ function Player({
     });
   }
   const optionMenus = [...playerMenus, ...menus, {
+    id: "car-playback", label: t("player.carPlayback"),
+    value: t(carPlayback ? "player.on" : "player.off"),
+    onSelect: toggleCarPlayback,
+  }, {
     id: "playback-stats", label: t("player.playbackStats"),
     value: t(showStats ? "player.on" : "player.off"),
     onSelect: () => setShowStats((value) => !value),
@@ -881,6 +903,7 @@ function Player({
             srcLang={trackLanguage(track.lang)} label={track.label || track.lang || "Subtitles"} />
         ))}
       </video>
+      {carPlayback && <canvas ref={canvasRef} className="web-player-mirror" aria-hidden="true" />}
       {selected && !pictureInPicture.native && caption && <div className="web-player-caption" aria-live="polite"
         style={{ bottom: captionBottom, fontSize: captionSize }}><span>{caption}</span></div>}
       {overlay}
