@@ -8,16 +8,17 @@ const { createElement: h } = await import("react");
 const { render, screen, fireEvent, cleanup, act } = await import("@testing-library/react");
 await import("../src/i18n.js");
 const { default: WebPlayer } = await import("../src/components/WebPlayer.jsx");
+const { sendKeyToPlayer } = await import("../src/utils/useGamepadNav.js");
 
 afterEach(cleanup);
 
 // assert.equal on DOM nodes prints a huge diff on failure: compare identity
 const focused = (element) => element.ownerDocument.activeElement === element;
 
-function playing(t) {
+function playing(t, props) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { container } = render(h(WebPlayer, {
-    src: "http://localhost/video.mp4", kind: "mp4", streamId: "s", startAt: 0, title: "Movie", onClose() {},
+    src: "http://localhost/video.mp4", kind: "mp4", streamId: "s", startAt: 0, title: "Movie", onClose() {}, ...props,
   }));
   const video = container.ownerDocument.querySelector("video");
   Object.defineProperty(video, "paused", { configurable: true, value: false });
@@ -190,6 +191,8 @@ for (const [name, input] of [
   ["the mouse", (menu) => fireEvent.pointerMove(menu, { clientX: 900, clientY: 400 })],
   ["the wheel", (menu) => fireEvent.wheel(menu)],
   ["a touch scroll", (menu) => fireEvent.touchMove(menu)],
+  ["the scrollbar", (menu) => fireEvent.scroll(menu)],
+  ["focus moved by a screen reader", () => act(() => screen.getAllByRole("menuitem").at(-1).focus())],
 ]) {
   test(`${name} in the menu starts its 5 seconds again`, (t) => {
     playing(t);
@@ -212,7 +215,7 @@ test("while paused the menu closes, but the bars stay", (t) => {
   wait(t, 5000);
   assert.equal(menuOpen(), false);
   assert.equal(player.dataset.idle, "false");
-  assert.ok(focused(player));
+  assert.ok(focused(screen.getByRole("button", { name: "Options" })));
 });
 
 test("while paused a focused control keeps the focus", (t) => {
@@ -247,4 +250,73 @@ test("a new stream in the same player doesn't stop the wait", (t) => {
   rerender(player(2));
   waitForHide(t);
   assert.equal(container.querySelector("[data-web-player]").dataset.idle, "true");
+});
+
+test("Back just after a menu closed by itself doesn't leave the player", (t) => {
+  let closed = 0;
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1e12 });
+  const { player } = playing({ mock: { timers: { enable() {} } } }, { onClose: () => { closed += 1; } });
+  const back = () => fireEvent.keyDown(player.ownerDocument.activeElement, { key: "Escape" });
+  openMenu();
+  wait(t, 5900);
+  assert.equal(menuOpen(), false);
+  back();
+  assert.equal(closed, 0);
+  back();
+  assert.equal(closed, 1);
+  openMenu();
+  wait(t, 6100);
+  back();
+  assert.equal(closed, 2);
+});
+
+test("a loading menu stays open, then has its 5 seconds", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const element = (busy) => h(WebPlayer, {
+    src: "http://localhost/video.mp4", kind: "mp4", streamId: "s", startAt: 0, title: "Movie", onClose() {},
+    menus: [{ id: "find", label: "Find subtitles", status: "", busy, items: [{ key: "a", label: "A subtitle" }] }],
+  });
+  const { rerender } = render(element(true));
+  openMenu();
+  fireEvent.click(screen.getByRole("menuitem", { name: /Find subtitles/ }));
+  wait(t, 12000);
+  assert.ok(menuOpen());
+  rerender(element(false));
+  wait(t, 4900);
+  assert.ok(menuOpen());
+  wait(t, 100);
+  assert.equal(menuOpen(), false);
+});
+
+test("a stream being replaced doesn't look like a paused video", (t) => {
+  const { player } = playing(t);
+  const video = player.querySelector("video");
+  waitForHide(t);
+  // Unloading pauses the video without a pause event
+  Object.defineProperty(video, "paused", { configurable: true, value: true });
+  fireEvent(video, new window.Event("timeupdate"));
+  assert.equal(player.dataset.idle, "true");
+});
+
+test("a controller drives the player, also with its bars hidden", (t) => {
+  let closed = 0;
+  const { player } = playing(t, { onClose: () => { closed += 1; } });
+  const active = () => player.ownerDocument.activeElement;
+  waitForHide(t);
+  assert.equal(sendKeyToPlayer("ArrowUp"), true);
+  assert.equal(player.dataset.idle, "false");
+  assert.equal(active().getAttribute("aria-label"), "Pause");
+  assert.ok(active().classList.contains("gamepad-focused"));
+  act(() => screen.getByRole("button", { name: "Options" }).focus());
+  act(() => { sendKeyToPlayer("Enter"); });
+  assert.ok(menuOpen());
+  act(() => { sendKeyToPlayer("Escape"); });
+  assert.equal(menuOpen(), false);
+  assert.equal(closed, 0);
+  act(() => { sendKeyToPlayer("Escape"); });
+  assert.ok(focused(player));
+  act(() => { sendKeyToPlayer("Escape"); });
+  assert.equal(closed, 1);
+  cleanup();
+  assert.equal(sendKeyToPlayer("ArrowUp"), false);
 });

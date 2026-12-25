@@ -120,11 +120,13 @@ const POINTER_MOVE_MIN = 4;
 // Without input, the bars hide after this long, and an open menu closes (ms)
 const HIDE_BARS_AFTER = 3000;
 const CLOSE_MENU_AFTER = 5000;
+// Back pressed this soon after a menu closed by itself was meant for the menu
+const LATE_BACK = 1000;
 
 /**
  * Full-screen player for the browser build.
  * `menus` adds rows to the Options panel: { id, label, value?, items?, onSelect?,
- * onOpen?, status?, note?, extra? }; an item is { key, label, detail?, selected?,
+ * onOpen?, status?, busy? (loading: stays open), note?, extra? }; an item is { key, label, detail?, selected?,
  * disabled?, href?, keepOpen?, onSelect? }.
  * `episodePanels` are menus of the same shape opened from their own button, the
  * first one first. A menu's `parent` is where Back goes; an item opens the
@@ -177,6 +179,8 @@ function Player({
   const pressedInPanel = useRef(false);
   // Where the pointer was when it last really moved
   const pointerAt = useRef(null);
+  const menuBusy = useRef(false);
+  const menuTimedOutAt = useRef(0);
   const returnTo = useRef(null);
   const [controls, setControls] = useState(true);
   const [paused, setPaused] = useState(true);
@@ -272,7 +276,8 @@ function Player({
   function updateAt() {
     const video = videoRef.current;
     const now = video.currentTime;
-    setPaused(video.paused);
+    // Pausing is left to onPause: a stream being replaced also reads as paused
+    if (!video.paused) setPaused(false);
     setAt((previous) => (Math.floor(previous) !== Math.floor(now) ||
       skipSegmentChanged(skipSegments, previous, now, video.duration) ? now : previous));
   }
@@ -287,11 +292,17 @@ function Player({
     }, HIDE_BARS_AFTER);
   }
   function hideControls() {
+    // A menu that is loading waits for its content
+    if (panelRef.current && menuBusy.current) return showControls();
+    if (panelRef.current) menuTimedOutAt.current = Date.now();
     // Hiding a focused control would drop the focus out of the player, and
     // its keys with it. Back on the video, Up brings the bars back.
     const active = container.current.ownerDocument.activeElement;
-    const hiding = panelRef.current?.contains(active) || (!videoRef.current.paused && inBars(active));
-    if (hiding) container.current.focus();
+    const { paused: barsStay } = videoRef.current;
+    if (panelRef.current?.contains(active)) {
+      const opener = container.current.querySelector('.web-player-bar [aria-expanded="true"]');
+      (barsStay && opener ? opener : container.current).focus();
+    } else if (!barsStay && inBars(active)) container.current.focus();
     setPanel(null);
     setControls(false);
   }
@@ -310,7 +321,7 @@ function Player({
   }
   // A screen reader moves the focus without sending keys
   function handleFocus({ target }) {
-    if (inBars(target)) showControls();
+    if (inBars(target) || panelRef.current?.contains(target)) showControls();
   }
 
   function showHint(message, duration) {
@@ -841,11 +852,21 @@ function Player({
   }];
   const allMenus = [...optionMenus, ...(episodePanels || [])];
   const inEpisodePanels = !!episodePanels?.some((menu) => menu.id === panel);
+  const busy = !!allMenus.find((menu) => menu.id === panel)?.busy;
+  menuBusy.current = busy;
+  // Content that has just arrived gets the full time to be read
+  useEffect(() => { if (panelRef.current) showControls(); }, [busy]);
 
   function handleKey(event) {
     showControls();
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const { key, target } = event;
+    if (BACK_KEYS.includes(key) && Date.now() - menuTimedOutAt.current < LATE_BACK) {
+      event.preventDefault();
+      event.stopPropagation();
+      menuTimedOutAt.current = 0;
+      return;
+    }
     if (key.toLowerCase() === "f" && target.tagName !== "INPUT") {
       event.preventDefault();
       fullscreen();
@@ -934,7 +955,8 @@ function Player({
       data-idle={!visible} aria-label={title} style={accent ? { "--wp-accent": accent } : undefined}
       onKeyDown={handleKey} onPointerMove={handlePointerMove} onClickCapture={unmuteOnClick}
       onClick={handleClick} onPointerDown={handlePointerDown}
-      onWheel={showControls} onTouchMove={showControls} onFocus={handleFocus}>
+      onWheel={showControls} onTouchMove={showControls} onScrollCapture={showControls}
+      onFocus={handleFocus}>
       <video ref={videoRef} playsInline preload="metadata" onClick={handleVideoClick}
         onTimeUpdate={updateAt} onDurationChange={() => {
           const next = videoRef.current.duration;
