@@ -300,10 +300,11 @@ function Player({
   }
 
   // Some mice jitter by a pixel while resting, and browsers can repeat a move
-  // on the same spot. Neither may keep the bars on screen.
-  function handlePointerMove({ clientX, clientY }) {
+  // on the same spot. Neither may keep the bars on screen. While dragging (the
+  // seek bar), every pixel counts.
+  function handlePointerMove({ clientX, clientY, buttons }) {
     const last = pointerAt.current;
-    if (last && Math.hypot(clientX - last.x, clientY - last.y) < POINTER_MOVE_MIN) return;
+    if (last && !buttons && Math.hypot(clientX - last.x, clientY - last.y) < POINTER_MOVE_MIN) return;
     pointerAt.current = { x: clientX, y: clientY };
     showControls();
   }
@@ -707,8 +708,9 @@ function Player({
   }
   function closePanel() {
     setPanel(null);
-    // Back on the button that opened it, however the panel was closed
-    lastInput.current = panelOpenedBy.current;
+    // Back on the button that opened it: opened or closed with the pointer,
+    // it doesn't keep the focus
+    if (panelOpenedBy.current === "pointer") lastInput.current = "pointer";
     (inEpisodePanels ? episodesButton : optionsButton).current?.focus();
     // Restart the hide timer: a tap or click to close doesn't, and the bar
     // would otherwise stay up (focus is on Options) until the next input
@@ -717,17 +719,27 @@ function Player({
   // A click outside the open panel closes it, and the clicked control still
   // does its job. The panels' own buttons close or switch it themselves. A drag
   // that started in the panel (selecting text) isn't a click outside.
-  function closePanelOnOutsideClick({ target }) {
-    if (!panel || pressedInPanel.current) return;
+  function closePanelOnOutsideClick(target) {
+    const dragged = pressedInPanel.current;
+    pressedInPanel.current = false;
+    if (!panel || dragged) return;
     if ([panelRef, optionsButton, episodesButton].some((ref) => ref.current?.contains(target))) return;
-    // Unlike closePanel, leave the focus where the click put it
+    // Unlike closePanel, leave the focus where the click put it. A click from
+    // assistive technology may not move it out of the closing panel.
+    if (panelRef.current?.contains(target.ownerDocument.activeElement)) container.current.focus();
     setPanel(null);
+  }
+  function handleClick({ target }) {
+    closePanelOnOutsideClick(target);
+    // A click counts as activity, also when the mouse itself keeps still
     showControls();
   }
   function handlePointerDown({ target, pointerType: type }) {
     pointerType.current = type;
     lastInput.current = "pointer";
     pressedInPanel.current = !!panelRef.current?.contains(target);
+    // Clicking the control that already has the focus doesn't focus it again
+    if (focusedElement.current?.contains(target)) focusedBy.current = "pointer";
   }
   function panelBack() {
     const target = panelBackTarget(panel, allMenus, episodePanels);
@@ -932,7 +944,7 @@ function Player({
       data-floating={pictureInPicture.floating}
       data-idle={!visible} aria-label={title} style={accent ? { "--wp-accent": accent } : undefined}
       onKeyDown={handleKey} onPointerMove={handlePointerMove} onClickCapture={unmuteOnClick}
-      onClick={closePanelOnOutsideClick} onPointerDown={handlePointerDown}
+      onClick={handleClick} onPointerDown={handlePointerDown}
       onFocus={handleFocus}>
       <video ref={videoRef} playsInline preload="metadata" onClick={handleVideoClick}
         onTimeUpdate={updateAt} onDurationChange={() => {

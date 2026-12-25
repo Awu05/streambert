@@ -86,3 +86,20 @@ test("clicks in the menu, and a drag that starts in it, leave it open", () => {
   click(player, item);
   assert.ok(screen.queryByText("First source") !== null);
 });
+
+test("a click without a mouse press keeps the focus in the player", () => {
+  const { player } = openOptions();
+  assert.ok(screen.getByRole("menu").contains(player.ownerDocument.activeElement));
+  fireEvent.click(screen.getByRole("heading", { name: "Movie" }));
+  assert.equal(optionsOpen(), false);
+  assert.ok(player.ownerDocument.activeElement === player);
+});
+
+test("a control pressed with the keyboard closes the menu, also after a click in the menu", () => {
+  openOptions({
+    menus: [{ id: "source", label: "Source", items: [{ key: "a", label: "First source", keepOpen: true }] }],
+  });
+  click(row(/Source/));
+  fireEvent.click(button("Mute"));
+  assert.equal(screen.queryByText("First source") === null, true);
+});
