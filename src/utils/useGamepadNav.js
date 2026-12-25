@@ -6,8 +6,28 @@ import {
   dismissActiveOverlay,
   ensureInitialFocus,
   clearGamepadFocus,
+  hasActiveOverlay,
+  setGamepadFocus,
 } from "./gamepadSpatialNav";
 import { isPlayerGamepadActive } from "./gamepadPlayerState";
+
+const DIRECTION_KEYS = { up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight" };
+
+// The browser player moves the focus itself, as for a TV remote: with its bars
+// hidden, spatial navigation would find only the page behind it. False when no
+// player is open, or a dialog is open over it.
+export function sendKeyToPlayer(key) {
+  const player = document.querySelector("[data-web-player]");
+  if (!player || hasActiveOverlay()) return false;
+  const focused = () => (player.contains(document.activeElement) ? document.activeElement : player);
+  const target = focused();
+  if (key === "Enter" && target !== player) target.click();
+  else target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  const next = focused();
+  if (next === player) clearGamepadFocus();
+  else setGamepadFocus(next);
+  return true;
+}
 
 /**
  * App-wide gamepad → UI navigation. Mount once near the root (App.jsx).
@@ -34,14 +54,17 @@ export function useGamepadNav({ enabled, onBack, onOpenSearch }) {
     {
       onConnectionChange: setConnected,
       onDirection: (dir) => {
+        if (sendKeyToPlayer(DIRECTION_KEYS[dir])) return;
         ensureInitialFocus();
         moveGamepadFocus(dir);
       },
       onButtonDown: (i) => {
         if (i === BTN.A) {
+          if (sendKeyToPlayer("Enter")) return;
           ensureInitialFocus();
           confirmGamepadFocus();
         } else if (i === BTN.B) {
+          if (sendKeyToPlayer("Escape")) return;
           if (!dismissActiveOverlay()) onBackRef.current?.();
         } else if (i === BTN.START) {
           onOpenSearchRef.current?.();

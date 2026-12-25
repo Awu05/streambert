@@ -75,3 +75,13 @@ test("choosing an episode plays that episode", () => {
   build({ episodes, onPick: (ep) => picked.push(ep) })[0].items[0].onSelect();
   assert.deepEqual(picked, [episodes[0]]);
 });
+
+test("the episode list is busy only while its season loads", () => {
+  const busy = (episodes, failed) => episodePanels({
+    labels: {}, seasons: [{ number: 1, label: "1" }, { number: 2, label: "2" }], season: 1, episodes, failed,
+    isWatched: () => false, isUnreleased: () => false,
+  })[0].busy;
+  assert.equal(busy(null), true);
+  assert.equal(busy(null, true), false);
+  assert.equal(busy([]), false);
+});

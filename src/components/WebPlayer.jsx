@@ -117,11 +117,16 @@ const OptionsPanel = memo(function OptionsPanel({ panelRef, menus, open, onRow, 
 
 // Pointer travel, in pixels, that counts as the user moving it
 const POINTER_MOVE_MIN = 4;
+// Without input, the bars hide after this long, and an open menu closes (ms)
+const HIDE_BARS_AFTER = 3000;
+const CLOSE_MENU_AFTER = 5000;
+// Back pressed this soon after a menu closed by itself was meant for the menu
+const LATE_BACK = 1000;
 
 /**
  * Full-screen player for the browser build.
  * `menus` adds rows to the Options panel: { id, label, value?, items?, onSelect?,
- * onOpen?, status?, note?, extra? }; an item is { key, label, detail?, selected?,
+ * onOpen?, status?, busy? (loading: stays open), note?, extra? }; an item is { key, label, detail?, selected?,
  * disabled?, href?, keepOpen?, onSelect? }.
  * `episodePanels` are menus of the same shape opened from their own button, the
  * first one first. A menu's `parent` is where Back goes; an item opens the
@@ -175,14 +180,10 @@ function Player({
   const lastDown = useRef(null);
   const pointerType = useRef("mouse");
   const pressedInPanel = useRef(false);
-  // The last input in the player ("pointer" or "key"), and the one that put
-  // the focus where it is
-  const lastInput = useRef(null);
-  const focusedBy = useRef(null);
-  const focusedElement = useRef(null);
-  const panelOpenedBy = useRef(null);
   // Where the pointer was when it last really moved
   const pointerAt = useRef(null);
+  const menuBusy = useRef(false);
+  const menuTimedOutAt = useRef(0);
   const returnTo = useRef(null);
   const [controls, setControls] = useState(true);
   const [paused, setPaused] = useState(true);
@@ -280,28 +281,38 @@ function Player({
   function updateAt() {
     const video = videoRef.current;
     const now = video.currentTime;
+    // Pausing is left to onPause: a stream being replaced also reads as paused
+    if (!video.paused) setPaused(false);
     setAt((previous) => (Math.floor(previous) !== Math.floor(now) ||
       skipSegmentChanged(skipSegments, previous, now, video.duration) ? now : previous));
   }
 
+  // Any input shows the bars and restarts the wait
   function showControls() {
     setControls(true);
     clearTimeout(hideTimer.current);
     hideTimer.current = setTimeout(() => {
-      setControls(false);
-      // A focused control keeps the bars on screen (:focus-within), so after
-      // a click, tap or remote press they would stay drawn over the video for
-      // the rest of the episode (and weak TV sticks drop frames). While
-      // playing, hand the focus back to the video, where Up brings the bar
-      // back and OK plays or pauses. A control focused with the keyboard, or
-      // by a screen reader, keeps it.
-      const active = container.current?.ownerDocument.activeElement;
-      if ((document.body.classList.contains("tv-remote") || focusedBy.current === "pointer") &&
-        videoRef.current && !videoRef.current.paused && !panelRef.current &&
-        active?.closest(".web-player-top, .web-player-controls") && container.current.contains(active)) {
-        container.current.focus();
-      }
-    }, 3000);
+      if (panelRef.current) hideTimer.current = setTimeout(hideControls, CLOSE_MENU_AFTER - HIDE_BARS_AFTER);
+      else hideControls();
+    }, HIDE_BARS_AFTER);
+  }
+  function hideControls() {
+    // A menu that is loading waits for its content
+    if (panelRef.current && menuBusy.current) return showControls();
+    if (panelRef.current) menuTimedOutAt.current = Date.now();
+    // Hiding a focused control would drop the focus out of the player, and
+    // its keys with it. Back on the video, Up brings the bars back.
+    const active = container.current.ownerDocument.activeElement;
+    const { paused: barsStay } = videoRef.current;
+    if (panelRef.current?.contains(active)) {
+      const opener = container.current.querySelector('.web-player-bar [aria-expanded="true"]');
+      (barsStay && opener ? opener : container.current).focus();
+    } else if (!barsStay && inBars(active)) container.current.focus();
+    setPanel(null);
+    setControls(false);
+  }
+  function inBars(element) {
+    return container.current.contains(element) && !!element.closest(".web-player-top, .web-player-controls");
   }
 
   // Some mice jitter by a pixel while resting, and browsers can repeat a move
@@ -313,12 +324,9 @@ function Player({
     pointerAt.current = { x: clientX, y: clientY };
     showControls();
   }
-  // Coming back to the window focuses the same control again: that doesn't
-  // change what focused it first
+  // A screen reader moves the focus without sending keys
   function handleFocus({ target }) {
-    if (target === focusedElement.current) return;
-    focusedElement.current = target;
-    focusedBy.current = lastInput.current;
+    if (inBars(target) || panelRef.current?.contains(target)) showControls();
   }
 
   function showHint(message, duration) {
@@ -327,7 +335,10 @@ function Player({
     hintTimer.current = setTimeout(() => setHint(""), duration);
   }
 
-  useEffect(() => { container.current?.focus(); }, []);
+  useEffect(() => {
+    container.current?.focus();
+    return () => clearTimeout(hideTimer.current);
+  }, []);
   useEffect(() => {
     const update = () => setFullscreen(!!document.fullscreenElement);
     document.addEventListener("fullscreenchange", update);
@@ -547,7 +558,6 @@ function Player({
       cancelled = true;
       clearInterval(interval);
       clearInterval(bufferTimer);
-      clearTimeout(hideTimer.current);
       clearTimeout(hintTimer.current);
       for (const name of bufferEvents) video.removeEventListener(name, updateBuffered);
       video.removeEventListener("loadedmetadata", onMetadata);
@@ -713,19 +723,9 @@ function Player({
       showHint(t("player.pictureInPictureError"), 4000);
     }
   }
-  function openPanel(id) {
-    panelOpenedBy.current = lastInput.current;
-    setPanel(id);
-  }
   function closePanel() {
     setPanel(null);
-    // Back on the button that opened it: opened or closed with the pointer,
-    // it doesn't keep the focus
-    if (panelOpenedBy.current === "pointer") lastInput.current = "pointer";
     (inEpisodePanels ? episodesButton : optionsButton).current?.focus();
-    // Restart the hide timer: a tap or click to close doesn't, and the bar
-    // would otherwise stay up (focus is on Options) until the next input
-    showControls();
   }
   // A click outside the open panel closes it, and the clicked control still
   // does its job. The panels' own buttons close or switch it themselves. A drag
@@ -747,10 +747,7 @@ function Player({
   }
   function handlePointerDown({ target, pointerType: type }) {
     pointerType.current = type;
-    lastInput.current = "pointer";
     pressedInPanel.current = !!panelRef.current?.contains(target);
-    // Clicking the control that already has the focus doesn't focus it again
-    if (focusedElement.current?.contains(target)) focusedBy.current = "pointer";
   }
   function panelBack() {
     const target = panelBackTarget(panel, allMenus, episodePanels);
@@ -786,7 +783,7 @@ function Player({
   function openEpisodes() {
     const [first] = episodePanels;
     first.onOpen?.();
-    openPanel(first.id);
+    setPanel(first.id);
   }
 
   const playerMenus = [];
@@ -866,12 +863,21 @@ function Player({
   }];
   const allMenus = [...optionMenus, ...(episodePanels || [])];
   const inEpisodePanels = !!episodePanels?.some((menu) => menu.id === panel);
+  const busy = !!allMenus.find((menu) => menu.id === panel)?.busy;
+  menuBusy.current = busy;
+  // Content that has just arrived gets the full time to be read
+  useEffect(() => { if (panelRef.current) showControls(); }, [busy]);
 
   function handleKey(event) {
-    lastInput.current = "key";
     showControls();
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const { key, target } = event;
+    if (BACK_KEYS.includes(key) && Date.now() - menuTimedOutAt.current < LATE_BACK) {
+      event.preventDefault();
+      event.stopPropagation();
+      menuTimedOutAt.current = 0;
+      return;
+    }
     if (key.toLowerCase() === "f" && target.tagName !== "INPUT") {
       event.preventDefault();
       fullscreen();
@@ -887,7 +893,11 @@ function Player({
       if (mapped.action === "playPause") togglePlay();
       if (mapped.action === "seekBack") seek(-10);
       if (mapped.action === "seekForward") seek(10);
-      if (mapped.action === "showControls") (skipButton.current || playButton.current)?.focus();
+      if (mapped.action === "showControls") {
+        // A hidden control can't take the focus
+        flushSync(() => setControls(true));
+        (skipButton.current || playButton.current)?.focus();
+      }
       if (mapped.action === "exit") onClose();
       if (mapped.action === "hintExit") showHint("Press ↓ again to exit", 1900);
       return;
@@ -956,6 +966,7 @@ function Player({
       data-idle={!visible} aria-label={title} style={accent ? { "--wp-accent": accent } : undefined}
       onKeyDown={handleKey} onPointerMove={handlePointerMove} onClickCapture={unmuteOnClick}
       onClick={handleClick} onPointerDown={handlePointerDown}
+      onWheel={showControls} onTouchMove={showControls} onScrollCapture={showControls}
       onFocus={handleFocus}>
       <video ref={videoRef} playsInline preload="metadata" onClick={handleVideoClick}
         onTimeUpdate={updateAt} onDurationChange={() => {
@@ -1062,7 +1073,7 @@ function Player({
             </button>}
             {!!optionMenus.length && <button ref={optionsButton} className="web-player-icon" aria-label="Options" title="Options"
               aria-expanded={!!panel && !inEpisodePanels}
-              onClick={() => (panel && !inEpisodePanels ? closePanel() : openPanel("main"))}>
+              onClick={() => (panel && !inEpisodePanels ? closePanel() : setPanel("main"))}>
               <SettingsIcon />
             </button>}
             {pictureInPicture.available && <button className="web-player-icon" onClick={togglePictureInPicture}

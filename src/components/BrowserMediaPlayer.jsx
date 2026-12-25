@@ -49,6 +49,7 @@ function useSubtitleSearchMenu({ itemId, mediaType, season, episode, onPick }) {
   }
   return {
     id: "find-subtitles", label: "Find subtitles", status,
+    busy: status === "Searching…" || status === "Adding subtitle…",
     onOpen: () => { if (results === null) void search(); },
     items: (results || []).map((result) => ({
       key: result.file_id, label: result.release || result.file_name || "Subtitle",

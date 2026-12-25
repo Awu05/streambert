@@ -16,6 +16,7 @@ export function episodePanels({
     id: "episodes",
     label: labels.episodes,
     status,
+    busy: episodes === null && !failed,
     onOpen,
     items: [
       several && { key: "season", label: seasonLabel, submenu: "seasons" },
