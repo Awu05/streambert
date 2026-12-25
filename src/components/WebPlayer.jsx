@@ -207,7 +207,7 @@ function Player({
   const [panel, setPanel] = useState(null);
   const pictureInPicture = usePictureInPicture(videoRef, host, home);
   const { tracks, selected, selectTrack, toggleSubtitles, caption } = useSubtitles(
-    videoRef, subtitles, pickedSubtitle, pictureInPicture.native, dash, dashTracks,
+    videoRef, streamId, subtitles, pickedSubtitle, pictureInPicture.native, dash, dashTracks,
   );
   const picture = usePictureBox(videoRef);
   const { tmdbId, mediaType, season, episode, malId, animeEpisode, creditsWatched = true } = skipMedia || {};

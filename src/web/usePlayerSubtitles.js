@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 // The cue's plain text, without WebVTT markup such as <i> or <b>.
 const cueText = (cue) => (cue.getCueAsHTML ? cue.getCueAsHTML().textContent : cue.text || "").trim();
 const isCaption = (track) => track.kind === "captions" || track.kind === "subtitles";
 const FILE_TRACKS = "track[data-player-subtitle]";
 
-export function useSubtitles(videoRef, subtitles, pickedSubtitle, nativePictureInPicture, dashRef, dashTracks) {
+export function useSubtitles(videoRef, streamId, subtitles, pickedSubtitle, nativePictureInPicture, dashRef, dashTracks) {
   const [selection, setSelection] = useState(() => {
     const src = subtitles.find((track) => track.default)?.src ?? null;
     return { active: src, last: src };
@@ -31,6 +31,22 @@ export function useSubtitles(videoRef, subtitles, pickedSubtitle, nativePictureI
     })),
   ], [subtitles, embedded]);
   const selected = tracks.find((track) => track.id === selection.active);
+
+  // The next episode plays in the same player with its own subtitle files: keep
+  // the chosen language, or start with the default unless they were turned off.
+  const shown = useRef({ streamId, subtitles });
+  useEffect(() => {
+    const before = shown.current;
+    shown.current = { streamId, subtitles };
+    if (before.streamId === streamId) return;
+    setSelection((previous) => {
+      const turnedOff = previous.active === null && previous.last !== null;
+      if (turnedOff) return previous;
+      const label = before.subtitles.find((track) => track.src === previous.active)?.label;
+      const next = subtitles.find((track) => label && track.label === label) ?? subtitles.find((track) => track.default);
+      return next ? { active: next.src, last: next.src } : previous;
+    });
+  }, [streamId, subtitles]);
 
   useEffect(() => {
     if (pickedSubtitle) selectTrack(pickedSubtitle.src);
