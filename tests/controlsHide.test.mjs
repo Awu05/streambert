@@ -63,3 +63,48 @@ test("a control focused without a pointer or key (screen reader) keeps the focus
   waitForHide(t);
   assert.ok(focused(control), "focus stays on the control");
 });
+
+test("a resting mouse that jitters or repeats its position doesn't keep the bars up", (t) => {
+  const { player } = playing(t);
+  fireEvent.pointerMove(player, { clientX: 500, clientY: 300 });
+  for (const clientX of [500, 501, 499, 500]) {
+    act(() => t.mock.timers.tick(1000));
+    fireEvent.pointerMove(player, { clientX, clientY: 300 });
+  }
+  assert.equal(player.dataset.idle, "true");
+});
+
+test("moving the mouse shows the bars, also slowly", (t) => {
+  const { player } = playing(t);
+  fireEvent.pointerMove(player, { clientX: 500, clientY: 300 });
+  waitForHide(t);
+  assert.equal(player.dataset.idle, "true");
+  for (let clientX = 501; clientX <= 505; clientX++) fireEvent.pointerMove(player, { clientX, clientY: 300 });
+  assert.equal(player.dataset.idle, "false");
+});
+
+test("a clicked control still gives the focus back after switching windows", (t) => {
+  const { player, control } = playing(t);
+  fireEvent.pointerDown(control);
+  control.focus();
+  fireEvent.keyDown(control, { key: "Alt", altKey: true });
+  // The browser focuses the same control again when the window comes back
+  fireEvent.focusIn(control);
+  waitForHide(t);
+  assert.ok(focused(player), "focus is back on the video");
+});
+
+for (const [input, handedBack] of [["pointer", true], ["key", false]]) {
+  test(`Options opened with a ${input} and closed with Escape ${handedBack ? "gives the focus back" : "keeps the focus"}`, (t) => {
+    const { player } = playing(t);
+    const options = screen.getByRole("button", { name: "Options" });
+    if (input === "pointer") fireEvent.pointerDown(options);
+    else fireEvent.keyDown(player, { key: "Tab" });
+    options.focus();
+    fireEvent.click(options);
+    fireEvent.keyDown(options.ownerDocument.activeElement, { key: "Escape" });
+    assert.ok(focused(options));
+    waitForHide(t);
+    assert.ok(focused(handedBack ? player : options));
+  });
+}
