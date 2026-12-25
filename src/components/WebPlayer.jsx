@@ -351,6 +351,30 @@ function Player({
     container.current?.focus();
     return () => clearTimeout(hideTimer.current);
   }, []);
+  // Moving the player to its picture-in-picture window, or back, drops its focus
+  useEffect(() => {
+    const { activeElement, body } = container.current.ownerDocument;
+    if (!activeElement || activeElement === body) container.current.focus();
+  }, [pictureInPicture.floating]);
+  // While in picture-in-picture, the seek and pause keys also work from the page
+  useEffect(() => {
+    if (!pictureInPicture.active) return undefined;
+    const handlePageKey = (event) => {
+      const { key, target } = event;
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      // In TV remote mode the arrows move through the page
+      if (document.body.classList.contains("tv-remote")) return;
+      if (target.isContentEditable || target.closest?.("[data-web-player], input, textarea, select")) return;
+      if (key === "ArrowLeft") seekWithKey(-10);
+      else if (key === "ArrowRight") seekWithKey(10);
+      else if (key === " " && !target.closest?.("button, a, [role], [tabindex]")) {
+        if (!event.repeat) togglePlay();
+      } else return;
+      event.preventDefault();
+    };
+    document.addEventListener("keydown", handlePageKey);
+    return () => document.removeEventListener("keydown", handlePageKey);
+  }, [pictureInPicture.active]);
   useEffect(() => {
     const update = () => setFullscreen(!!document.fullscreenElement);
     document.addEventListener("fullscreenchange", update);
@@ -752,8 +776,11 @@ function Player({
     if (panelRef.current?.contains(target.ownerDocument.activeElement)) container.current.focus();
     setPanel(null);
   }
-  function handleClick({ target }) {
+  function handleClick({ target, detail }) {
     closePanelOnOutsideClick(target);
+    // After a mouse click or tap, Left/Right seek instead of moving between
+    // controls. Clicks made with a key or a TV remote (detail 0) keep the focus.
+    if (detail > 0 && !panelRef.current?.contains(target.ownerDocument.activeElement)) container.current.focus();
     // A click counts as activity, also when the mouse itself keeps still
     showControls();
   }
