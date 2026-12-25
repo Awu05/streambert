@@ -41,6 +41,10 @@ export function nextPromptWindow(duration) {
 const FOCUSABLE = 'button:not(:disabled), a[href], input:not([tabindex="-1"])';
 const DIRECTIONS = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
 const BACK_KEYS = ["Escape", "Backspace", "GoBack", "BrowserBack"];
+// The only keys that count as activity: others (media, volume, Shift) can be
+// sent all the time by a stuck key or another program
+const USED_KEYS = [...Object.keys(DIRECTIONS), ...BACK_KEYS,
+  "Enter", " ", "Tab", "Home", "End", "PageUp", "PageDown", "f", "F"];
 const EMPTY_TRACKS = [];
 const EMPTY_SEGMENTS = [];
 const EMPTY_RANGES = [];
@@ -877,9 +881,11 @@ function Player({
   useEffect(() => { if (panelRef.current) showControls(); }, [busy]);
 
   function handleKey(event) {
-    showControls();
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const { key, target } = event;
+    if (!USED_KEYS.includes(key)) return;
+    // Held keys count only while they seek or move the focus (handleFocus)
+    if (!event.repeat) showControls();
     if (BACK_KEYS.includes(key) && Date.now() - menuTimedOutAt.current < LATE_BACK) {
       event.preventDefault();
       event.stopPropagation();
@@ -899,8 +905,8 @@ function Player({
       event.preventDefault();
       event.stopPropagation();
       if (mapped.action === "playPause") togglePlay();
-      if (mapped.action === "seekBack") seek(-10);
-      if (mapped.action === "seekForward") seek(10);
+      if (mapped.action === "seekBack") seekWithKey(-10);
+      if (mapped.action === "seekForward") seekWithKey(10);
       if (mapped.action === "showControls") {
         // A hidden control can't take the focus
         flushSync(() => setControls(true));
@@ -927,20 +933,25 @@ function Player({
     event.preventDefault();
     event.stopPropagation();
     if (target.dataset.seek !== undefined && (direction === "left" || direction === "right")) {
-      seek(direction === "left" ? -10 : 10);
+      seekWithKey(direction === "left" ? -10 : 10);
       return;
     }
     const scope = inPanel ? panelRef.current : container.current;
     // Show the control bar now, not on the next render: focus() does nothing
     // on a control that is still hidden (e.g. coming from the "Next episode"
     // prompt, which shows while the bar is hidden)
-    flushSync(() => setControls(true));
+    if (!event.repeat) flushSync(() => setControls(true));
     const candidates = [...scope.querySelectorAll(FOCUSABLE)]
       .filter((element) => inPanel || !panelRef.current?.contains(element));
     const next = nextControl(target, candidates, direction);
     if (next) next.focus();
     else if (inPanel && direction === "left") panelBack();
     else if (!inPanel && direction === "down") container.current.focus();
+  }
+
+  function seekWithKey(seconds) {
+    showControls();
+    seek(seconds);
   }
 
   function handleVideoClick() {

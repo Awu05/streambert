@@ -361,3 +361,78 @@ for (const [name, every, positions] of [
     assert.equal(mouse(t, player, every, positions).at(-1), true);
   });
 }
+
+const pressEverySecond = (t, press) => { for (let i = 0; i < 6; i++) { wait(t, 1000); act(press); } };
+
+for (const [name, event] of [
+  ["a stuck media key", { key: "MediaTrackPrevious", repeat: true }],
+  ["a media key", { key: "MediaTrackPrevious" }],
+  ["a keep-awake key", { key: "F15" }],
+  ["Shift", { key: "Shift", shiftKey: true }],
+  ["a shortcut", { key: "ArrowUp", ctrlKey: true }],
+  ["held Up", { key: "ArrowUp", repeat: true }],
+]) {
+  test(`${name} doesn't keep the bars up, or bring them back`, (t) => {
+    const { player } = playing(t);
+    pressEverySecond(t, () => fireEvent.keyDown(player.ownerDocument.activeElement, event));
+    assert.equal(player.dataset.idle, "true");
+  });
+}
+
+for (const key of ["ArrowUp", "ArrowLeft", " ", "f"]) {
+  test(`pressing "${key}" brings the bars back, for 3 seconds`, (t) => {
+    const { player } = playing(t);
+    waitForHide(t);
+    fireEvent.keyDown(player, { key });
+    assert.equal(player.dataset.idle, "false");
+    wait(t, 2900);
+    assert.equal(player.dataset.idle, "false");
+    wait(t, 100);
+    assert.equal(player.dataset.idle, "true");
+  });
+}
+
+test("holding a seek key keeps the bars up", (t) => {
+  const { player } = playing(t);
+  pressEverySecond(t, () => fireEvent.keyDown(player, { key: "ArrowRight", repeat: true }));
+  assert.equal(player.dataset.idle, "false");
+  const seek = screen.getByRole("slider", { name: "Seek" });
+  act(() => seek.focus());
+  pressEverySecond(t, () => fireEvent.keyDown(seek, { key: "ArrowRight", repeat: true }));
+  assert.equal(player.dataset.idle, "false");
+});
+
+test("a held arrow that moves through a menu keeps it open", (t) => {
+  const { player } = playing(t);
+  openMenu();
+  const rows = screen.getAllByRole("menuitem");
+  // jsdom has no layout, and arrows go by position
+  rows.forEach((row, i) => { row.getBoundingClientRect = () => new window.DOMRect(0, i * 40, 200, 40); });
+  act(() => rows[0].focus());
+  wait(t, 4000);
+  fireEvent.keyDown(rows[0], { key: "ArrowDown", repeat: true });
+  assert.ok(focused(rows[1]));
+  wait(t, 4900);
+  assert.ok(menuOpen());
+  wait(t, 100);
+  assert.equal(menuOpen(), false);
+  assert.equal(player.dataset.idle, "true");
+});
+
+test("held Up on the Next episode prompt doesn't bring the bars back", (t) => {
+  const { player } = playing(t, { onNext() {} });
+  const video = player.querySelector("video");
+  Object.defineProperty(video, "duration", { configurable: true, value: 1000 });
+  fireEvent(video, new window.Event("durationchange"));
+  video.currentTime = 995;
+  fireEvent(video, new window.Event("timeupdate"));
+  const next = [...player.querySelectorAll("button")].find((button) =>
+    /next episode/i.test(button.textContent) && !button.closest(".web-player-controls"));
+  act(() => next.focus());
+  waitForHide(t);
+  assert.equal(player.dataset.idle, "true");
+  fireEvent.keyDown(next, { key: "ArrowUp", repeat: true });
+  assert.equal(player.dataset.idle, "true");
+  fireEvent.keyDown(next, { key: "ArrowUp" });
+  assert.equal(player.dataset.idle, "false");
+});
