@@ -115,6 +115,9 @@ const OptionsPanel = memo(function OptionsPanel({ panelRef, menus, open, onRow, 
   );
 });
 
+// Pointer travel, in pixels, that counts as the user moving it
+const POINTER_MOVE_MIN = 4;
+
 /**
  * Full-screen player for the browser build.
  * `menus` adds rows to the Options panel: { id, label, value?, items?, onSelect?,
@@ -168,10 +171,15 @@ function Player({
   const hintTimer = useRef(null);
   const lastDown = useRef(null);
   const pointerType = useRef("mouse");
+  const pressedInPanel = useRef(false);
   // The last input in the player ("pointer" or "key"), and the one that put
   // the focus where it is
   const lastInput = useRef(null);
   const focusedBy = useRef(null);
+  const focusedElement = useRef(null);
+  const panelOpenedBy = useRef(null);
+  // Where the pointer was when it last really moved
+  const pointerAt = useRef(null);
   const returnTo = useRef(null);
   const [controls, setControls] = useState(true);
   const [paused, setPaused] = useState(true);
@@ -289,6 +297,23 @@ function Player({
         container.current.focus();
       }
     }, 3000);
+  }
+
+  // Some mice jitter by a pixel while resting, and browsers can repeat a move
+  // on the same spot. Neither may keep the bars on screen. While dragging (the
+  // seek bar), every pixel counts.
+  function handlePointerMove({ clientX, clientY, buttons }) {
+    const last = pointerAt.current;
+    if (last && !buttons && Math.hypot(clientX - last.x, clientY - last.y) < POINTER_MOVE_MIN) return;
+    pointerAt.current = { x: clientX, y: clientY };
+    showControls();
+  }
+  // Coming back to the window focuses the same control again: that doesn't
+  // change what focused it first
+  function handleFocus({ target }) {
+    if (target === focusedElement.current) return;
+    focusedElement.current = target;
+    focusedBy.current = lastInput.current;
   }
 
   function showHint(message, duration) {
@@ -677,12 +702,44 @@ function Player({
       showHint(t("player.pictureInPictureError"), 4000);
     }
   }
+  function openPanel(id) {
+    panelOpenedBy.current = lastInput.current;
+    setPanel(id);
+  }
   function closePanel() {
     setPanel(null);
+    // Back on the button that opened it: opened or closed with the pointer,
+    // it doesn't keep the focus
+    if (panelOpenedBy.current === "pointer") lastInput.current = "pointer";
     (inEpisodePanels ? episodesButton : optionsButton).current?.focus();
     // Restart the hide timer: a tap or click to close doesn't, and the bar
     // would otherwise stay up (focus is on Options) until the next input
     showControls();
+  }
+  // A click outside the open panel closes it, and the clicked control still
+  // does its job. The panels' own buttons close or switch it themselves. A drag
+  // that started in the panel (selecting text) isn't a click outside.
+  function closePanelOnOutsideClick(target) {
+    const dragged = pressedInPanel.current;
+    pressedInPanel.current = false;
+    if (!panel || dragged) return;
+    if ([panelRef, optionsButton, episodesButton].some((ref) => ref.current?.contains(target))) return;
+    // Unlike closePanel, leave the focus where the click put it. A click from
+    // assistive technology may not move it out of the closing panel.
+    if (panelRef.current?.contains(target.ownerDocument.activeElement)) container.current.focus();
+    setPanel(null);
+  }
+  function handleClick({ target }) {
+    closePanelOnOutsideClick(target);
+    // A click counts as activity, also when the mouse itself keeps still
+    showControls();
+  }
+  function handlePointerDown({ target, pointerType: type }) {
+    pointerType.current = type;
+    lastInput.current = "pointer";
+    pressedInPanel.current = !!panelRef.current?.contains(target);
+    // Clicking the control that already has the focus doesn't focus it again
+    if (focusedElement.current?.contains(target)) focusedBy.current = "pointer";
   }
   function panelBack() {
     const target = panelBackTarget(panel, allMenus, episodePanels);
@@ -718,7 +775,7 @@ function Player({
   function openEpisodes() {
     const [first] = episodePanels;
     first.onOpen?.();
-    setPanel(first.id);
+    openPanel(first.id);
   }
 
   const playerMenus = [];
@@ -886,9 +943,9 @@ function Player({
     <section ref={container} className="web-player" tabIndex={0} data-web-player
       data-floating={pictureInPicture.floating}
       data-idle={!visible} aria-label={title} style={accent ? { "--wp-accent": accent } : undefined}
-      onKeyDown={handleKey} onPointerMove={showControls} onClickCapture={unmuteOnClick}
-      onPointerDown={(event) => { pointerType.current = event.pointerType; lastInput.current = "pointer"; }}
-      onFocus={() => { focusedBy.current = lastInput.current; }}>
+      onKeyDown={handleKey} onPointerMove={handlePointerMove} onClickCapture={unmuteOnClick}
+      onClick={handleClick} onPointerDown={handlePointerDown}
+      onFocus={handleFocus}>
       <video ref={videoRef} playsInline preload="metadata" onClick={handleVideoClick}
         onTimeUpdate={updateAt} onDurationChange={() => {
           const next = videoRef.current.duration;
@@ -994,7 +1051,7 @@ function Player({
             </button>}
             {!!optionMenus.length && <button ref={optionsButton} className="web-player-icon" aria-label="Options" title="Options"
               aria-expanded={!!panel && !inEpisodePanels}
-              onClick={() => (panel && !inEpisodePanels ? closePanel() : setPanel("main"))}>
+              onClick={() => (panel && !inEpisodePanels ? closePanel() : openPanel("main"))}>
               <SettingsIcon />
             </button>}
             {pictureInPicture.available && <button className="web-player-icon" onClick={togglePictureInPicture}

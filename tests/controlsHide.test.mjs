@@ -63,3 +63,108 @@ test("a control focused without a pointer or key (screen reader) keeps the focus
   waitForHide(t);
   assert.ok(focused(control), "focus stays on the control");
 });
+
+test("a resting mouse that jitters or repeats its position doesn't keep the bars up", (t) => {
+  const { player } = playing(t);
+  fireEvent.pointerMove(player, { clientX: 500, clientY: 300 });
+  for (const clientX of [500, 501, 499, 500]) {
+    act(() => t.mock.timers.tick(1000));
+    fireEvent.pointerMove(player, { clientX, clientY: 300 });
+  }
+  assert.equal(player.dataset.idle, "true");
+});
+
+test("moving the mouse shows the bars, also slowly", (t) => {
+  const { player } = playing(t);
+  fireEvent.pointerMove(player, { clientX: 500, clientY: 300 });
+  waitForHide(t);
+  assert.equal(player.dataset.idle, "true");
+  for (let clientX = 501; clientX <= 505; clientX++) fireEvent.pointerMove(player, { clientX, clientY: 300 });
+  assert.equal(player.dataset.idle, "false");
+});
+
+test("a clicked control still gives the focus back after switching windows", (t) => {
+  const { player, control } = playing(t);
+  fireEvent.pointerDown(control);
+  control.focus();
+  fireEvent.keyDown(control, { key: "Alt", altKey: true });
+  // The browser focuses the same control again when the window comes back
+  fireEvent.focusIn(control);
+  waitForHide(t);
+  assert.ok(focused(player), "focus is back on the video");
+});
+
+for (const [input, handedBack] of [["pointer", true], ["key", false]]) {
+  test(`Options opened with a ${input} and closed with Escape ${handedBack ? "gives the focus back" : "keeps the focus"}`, (t) => {
+    const { player } = playing(t);
+    const options = screen.getByRole("button", { name: "Options" });
+    if (input === "pointer") fireEvent.pointerDown(options);
+    else fireEvent.keyDown(player, { key: "Tab" });
+    options.focus();
+    fireEvent.click(options);
+    fireEvent.keyDown(options.ownerDocument.activeElement, { key: "Escape" });
+    assert.ok(focused(options));
+    waitForHide(t);
+    assert.ok(focused(handedBack ? player : options));
+  });
+}
+
+const mouseClick = (target) => { fireEvent.pointerDown(target); fireEvent.click(target); };
+
+for (const target of ["picture", "menu row"]) {
+  test(`Options opened with the keyboard and closed by clicking the ${target} gives the focus back`, (t) => {
+    const { player } = playing(t);
+    const options = screen.getByRole("button", { name: "Options" });
+    fireEvent.keyDown(player, { key: "Tab" });
+    options.focus();
+    fireEvent.click(options);
+    mouseClick(target === "picture" ? player.querySelector("video") : screen.getByRole("menuitem", { name: /Playback stats/ }));
+    waitForHide(t);
+    assert.ok(focused(player), "focus is back on the video");
+  });
+}
+
+test("a control reached with the keyboard and then clicked gives the focus back", (t) => {
+  const { player, control } = playing(t);
+  fireEvent.keyDown(player, { key: "Tab" });
+  control.focus();
+  mouseClick(control);
+  waitForHide(t);
+  assert.ok(focused(player), "focus is back on the video");
+});
+
+test("clicking a control again and again with a still mouse keeps the bars up", (t) => {
+  const { player } = playing(t);
+  const forward = screen.getByRole("button", { name: "Forward 10 seconds" });
+  for (let i = 0; i < 6; i++) {
+    act(() => t.mock.timers.tick(700));
+    mouseClick(forward);
+  }
+  assert.equal(player.dataset.idle, "false");
+  waitForHide(t);
+  assert.equal(player.dataset.idle, "true");
+});
+
+test("a slow drag on the seek bar keeps the bars up", (t) => {
+  const { player } = playing(t);
+  const seek = screen.getByRole("slider", { name: "Seek" });
+  fireEvent.pointerMove(seek, { clientX: 500, clientY: 700 });
+  fireEvent.pointerDown(seek, { clientX: 500, clientY: 700, buttons: 1 });
+  for (const clientX of [501, 502, 501, 502, 501]) {
+    act(() => t.mock.timers.tick(1000));
+    fireEvent.pointerMove(seek, { clientX, clientY: 700, buttons: 1 });
+  }
+  assert.equal(player.dataset.idle, "false");
+});
+
+test("a touch tap on the playing picture shows the hidden bars without pausing", (t) => {
+  const { player } = playing(t);
+  const video = player.querySelector("video");
+  let pauses = 0;
+  video.pause = () => { pauses += 1; };
+  waitForHide(t);
+  fireEvent.pointerDown(video, { pointerType: "touch" });
+  fireEvent.click(video);
+  assert.equal(player.dataset.idle, "false");
+  assert.equal(pauses, 0);
+});
