@@ -79,12 +79,12 @@ test("a resting mouse that jitters or repeats its position doesn't keep the bars
   assert.equal(player.dataset.idle, "true");
 });
 
-test("moving the mouse shows the bars, also slowly", (t) => {
+test("moving the mouse in small steps shows the bars", (t) => {
   const { player } = playing(t);
   fireEvent.pointerMove(player, { clientX: 500, clientY: 300 });
   waitForHide(t);
   assert.equal(player.dataset.idle, "true");
-  for (let clientX = 501; clientX <= 505; clientX++) fireEvent.pointerMove(player, { clientX, clientY: 300 });
+  for (let clientX = 501; clientX <= 510; clientX++) fireEvent.pointerMove(player, { clientX, clientY: 300 });
   assert.equal(player.dataset.idle, "false");
 });
 
@@ -320,3 +320,44 @@ test("a controller drives the player, also with its bars hidden", (t) => {
   cleanup();
   assert.equal(sendKeyToPlayer("ArrowUp"), false);
 });
+
+// Mouse positions, one every `every` ms, over the playing picture
+function mouse(t, player, every, positions) {
+  const shown = [];
+  for (const [clientX, clientY] of positions) {
+    act(() => t.mock.timers.tick(every));
+    fireEvent.pointerMove(player.querySelector("video"), { clientX, clientY });
+    shown.push(player.dataset.idle === "false");
+  }
+  return shown;
+}
+function playingWithClock(t) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1e12 });
+  const { player } = playing({ mock: { timers: { enable() {} } } });
+  fireEvent.pointerMove(player.querySelector("video"), { clientX: 500, clientY: 300 });
+  return player;
+}
+
+for (const [name, position] of [
+  ["creeps", (i) => [500 + i, 300]],
+  ["shakes", (i) => [500 + (i % 2) * 7, 300 + (i % 3)]],
+]) {
+  test(`the bars hide, and stay hidden, over a resting mouse that ${name}`, (t) => {
+    const player = playingWithClock(t);
+    const shown = mouse(t, player, 100, Array.from({ length: 100 }, (_, i) => position(i)));
+    assert.equal(shown.lastIndexOf(true) < 30, true, `last shown after ${shown.lastIndexOf(true)} moves`);
+  });
+}
+
+for (const [name, every, positions] of [
+  ["an ordinary move", 16, [1, 3, 6, 10, 15].map((x) => [500 + x, 300])],
+  ["a calm move", 50, [2, 4, 6, 8, 10, 12].map((x) => [500 + x, 300])],
+  ["one jump", 5000, [[540, 300]]],
+]) {
+  test(`${name} brings the bars back`, (t) => {
+    const player = playingWithClock(t);
+    waitForHide(t);
+    assert.equal(player.dataset.idle, "true");
+    assert.equal(mouse(t, player, every, positions).at(-1), true);
+  });
+}

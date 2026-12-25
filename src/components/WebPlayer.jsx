@@ -115,8 +115,9 @@ const OptionsPanel = memo(function OptionsPanel({ panelRef, menus, open, onRow, 
   );
 });
 
-// Pointer travel, in pixels, that counts as the user moving it
-const POINTER_MOVE_MIN = 4;
+// The user moves the pointer when it travels this far (pixels) in this time (ms)
+const POINTER_MOVE_MIN = 10;
+const POINTER_MOVE_TIME = 400;
 // Without input, the bars hide after this long, and an open menu closes (ms)
 const HIDE_BARS_AFTER = 3000;
 const CLOSE_MENU_AFTER = 5000;
@@ -180,8 +181,9 @@ function Player({
   const lastDown = useRef(null);
   const pointerType = useRef("mouse");
   const pressedInPanel = useRef(false);
-  // Where the pointer was when it last really moved
+  // Where the pointer is, and where and when its current move started
   const pointerAt = useRef(null);
+  const moveStart = useRef(null);
   const menuBusy = useRef(false);
   const menuTimedOutAt = useRef(0);
   const returnTo = useRef(null);
@@ -315,13 +317,19 @@ function Player({
     return container.current.contains(element) && !!element.closest(".web-player-top, .web-player-controls");
   }
 
-  // Some mice jitter by a pixel while resting, and browsers can repeat a move
-  // on the same spot. Neither may keep the bars on screen. While dragging (the
-  // seek bar), every pixel counts.
+  // A resting mouse can shake or creep, and browsers can repeat a move on the
+  // same spot. None of these may keep the bars on screen, so only a quick
+  // enough move counts. While dragging (the seek bar), every pixel counts.
   function handlePointerMove({ clientX, clientY, buttons }) {
+    const now = Date.now();
     const last = pointerAt.current;
-    if (last && !buttons && Math.hypot(clientX - last.x, clientY - last.y) < POINTER_MOVE_MIN) return;
     pointerAt.current = { x: clientX, y: clientY };
+    if (last && !buttons) {
+      if (!moveStart.current || now - moveStart.current.time > POINTER_MOVE_TIME) moveStart.current = { ...last, time: now };
+      const { x, y } = moveStart.current;
+      if (Math.hypot(clientX - x, clientY - y) < POINTER_MOVE_MIN) return;
+    }
+    moveStart.current = null;
     showControls();
   }
   // A screen reader moves the focus without sending keys
