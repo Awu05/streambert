@@ -14,12 +14,16 @@ import WebPlayer from "./WebPlayer";
 function useSubtitleSearchMenu({ itemId, mediaType, season, episode, onPick }) {
   const [results, setResults] = useState(null);
   const [status, setStatus] = useState("");
-  // The player stays open across episodes: results are for one episode
+  // The player stays open across episodes: results are for one episode, and
+  // an answer that arrives after it changed is dropped
+  const episodeCount = useRef(0);
   useEffect(() => {
+    episodeCount.current += 1;
     setResults(null);
     setStatus("");
   }, [itemId, season, episode]);
   async function search() {
+    const asked = episodeCount.current;
     setStatus("Searching…");
     setResults([]);
     try {
@@ -29,15 +33,18 @@ function useSubtitleSearchMenu({ itemId, mediaType, season, episode, onPick }) {
         tmdbId: itemId, mediaType, season, episode, wyzieApiKey,
         languages: storage.get(STORAGE_KEYS.SUBTITLE_LANG) || "en",
       });
+      if (asked !== episodeCount.current) return;
       if (!response.ok) throw new Error(response.error);
       setResults((response.results || []).slice(0, 20));
       setStatus(response.results?.length ? "" : "No subtitles found");
-    } catch (error) { setStatus(error.message); }
+    } catch (error) { if (asked === episodeCount.current) setStatus(error.message); }
   }
   async function pick(result) {
+    const asked = episodeCount.current;
     setStatus("Adding subtitle…");
     try {
       const response = await window.electron.getSubtitleUrl({ fileId: result.file_id });
+      if (asked !== episodeCount.current) return;
       if (!response.ok) throw new Error(response.error);
       onPick({
         src: `/api/subtitle?u=${encodeURIComponent(response.url)}`,
@@ -45,7 +52,7 @@ function useSubtitleSearchMenu({ itemId, mediaType, season, episode, onPick }) {
         label: [result.language?.toUpperCase(), result.release || result.file_name].filter(Boolean).join(" · ") || "Subtitle",
       });
       setStatus("Subtitle added and turned on");
-    } catch (error) { setStatus(error.message); }
+    } catch (error) { if (asked === episodeCount.current) setStatus(error.message); }
   }
   return {
     id: "find-subtitles", label: "Find subtitles", status,
@@ -177,6 +184,8 @@ export default function BrowserMediaPlayer({
   const sourceStatus = (entry) => t("player.sourceStatus." + entry.web[kind]);
 
   if (status.mode === "ready") lastReady.current = status;
+  // The error screen replaced the video: Retry has nothing to carry over
+  if (status.mode === "error") lastReady.current = null;
   // Finding the next episode: keep the last video up (paused at its end) with
   // a loading note, instead of the status screen, so the <video> element and
   // picture-in-picture carry over to the next stream.
