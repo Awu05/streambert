@@ -436,3 +436,189 @@ test("held Up on the Next episode prompt doesn't bring the bars back", (t) => {
   fireEvent.keyDown(next, { key: "ArrowUp" });
   assert.equal(player.dataset.idle, "false");
 });
+
+// A real mouse click: the browser focuses the control, and counts the click in `detail`
+const pressWithMouse = (target, pointerType = "mouse") => {
+  fireEvent.pointerDown(target, { pointerType });
+  act(() => target.focus());
+  fireEvent.click(target, { detail: 1 });
+};
+function seekable(player) {
+  const video = player.querySelector("video");
+  Object.defineProperty(video, "duration", { configurable: true, value: 600 });
+  fireEvent(video, new window.Event("durationchange"));
+  video.currentTime = 100;
+  return video;
+}
+function assertArrowsSeek(player, video) {
+  const press = (key) => fireEvent.keyDown(player.ownerDocument.activeElement, { key });
+  press("ArrowRight");
+  assert.equal(video.currentTime, 110);
+  press("ArrowLeft");
+  press("ArrowLeft");
+  assert.equal(video.currentTime, 90);
+}
+
+for (const [role, name] of [["button", "Mute"], ["slider", "Volume"], ["button", "Full screen"]]) {
+  test(`Left and Right seek right after a mouse click on ${name}`, (t) => {
+    const { player } = playing(t);
+    const video = seekable(player);
+    pressWithMouse(screen.getByRole(role, { name }));
+    assertArrowsSeek(player, video);
+  });
+}
+
+test("Left and Right seek after clicking the big Play button, which goes away", (t) => {
+  const { container } = render(h(WebPlayer, {
+    src: "http://localhost/video.mp4", kind: "mp4", streamId: "s", startAt: 0, title: "Movie", onClose() {},
+  }));
+  const player = container.querySelector("[data-web-player]");
+  const video = seekable(player);
+  video.play = () => { fireEvent(video, new window.Event("play")); return Promise.resolve(); };
+  pressWithMouse(player.querySelector(".web-player-bigplay"));
+  assert.equal(player.querySelector(".web-player-bigplay"), null);
+  assertArrowsSeek(player, video);
+});
+
+test("a menu opened with the mouse takes the focus, and closing it lets Left and Right seek", (t) => {
+  const { player } = playing(t);
+  const video = seekable(player);
+  pressWithMouse(screen.getByRole("button", { name: "Options" }));
+  assert.ok(focused(screen.getAllByRole("menuitem")[0]));
+  pressWithMouse(screen.getByRole("menuitem", { name: /Playback stats/ }));
+  assert.equal(screen.queryByRole("menu"), null);
+  assertArrowsSeek(player, video);
+});
+
+test("a control pressed with a key or remote keeps the focus, so arrows still move between controls", (t) => {
+  const { player, control } = playing(t);
+  const video = seekable(player);
+  act(() => control.focus());
+  fireEvent.click(control, { detail: 0 });
+  assert.ok(focused(control));
+  fireEvent.keyDown(control, { key: "ArrowRight" });
+  assert.equal(video.currentTime, 100);
+});
+
+// Chrome's picture-in-picture: the whole player moves to a window of its own
+async function floatingPlayer(t, props) {
+  const frame = window.document.body.appendChild(window.document.createElement("iframe"));
+  const popup = frame.contentWindow;
+  window.documentPictureInPicture = { requestWindow: async () => popup };
+  const { player } = playing(t, props);
+  t.after(() => { cleanup(); delete window.documentPictureInPicture; frame.remove(); });
+  const video = seekable(player);
+  Object.defineProperty(video, "readyState", { configurable: true, value: 4 });
+  Object.defineProperty(video, "videoWidth", { configurable: true, value: 640 });
+  Object.defineProperty(video, "videoHeight", { configurable: true, value: 360 });
+  fireEvent(video, new window.Event("loadedmetadata"));
+  const button = screen.getByRole("button", { name: "Picture-in-picture" });
+  await act(async () => pressWithMouse(button));
+  assert.ok(player.ownerDocument === popup.document, "the player is in the floating window");
+  // Unlike this iframe, a real window never holds the page's focus
+  frame.blur();
+  return { player, video, popup };
+}
+
+test("Left and Right seek in the picture-in-picture window, and back in the page after it closes", async (t) => {
+  const { player, video, popup } = await floatingPlayer(t);
+  assertArrowsSeek(player, video);
+  // The player covers the page again, with the button that had the focus
+  const pageButton = window.document.body.appendChild(window.document.createElement("button"));
+  t.after(() => pageButton.remove());
+  pageButton.focus();
+  act(() => { popup.dispatchEvent(new popup.Event("pagehide")); });
+  assert.ok(player.ownerDocument === window.document);
+  video.currentTime = 100;
+  assertArrowsSeek(player, video);
+});
+
+test("player keys pressed in the page drive the picture-in-picture player", async (t) => {
+  const { video, popup } = await floatingPlayer(t);
+  let pauses = 0;
+  video.pause = () => { pauses++; };
+  const { body } = window.document;
+  const add = (tag) => { const el = body.appendChild(window.document.createElement(tag)); t.after(() => el.remove()); return el; };
+  const press = (target, key, init) => fireEvent.keyDown(target, { key, ...init });
+
+  press(body, "ArrowRight");
+  assert.equal(video.currentTime, 110);
+  press(add("button"), "ArrowLeft");
+  assert.equal(video.currentTime, 100);
+  press(body, " ");
+  press(body, " ", { repeat: true });
+  assert.equal(pauses, 1);
+
+  // Keys the page itself needs
+  press(add("button"), " ");
+  assert.equal(pauses, 1);
+  for (const tag of ["input", "textarea", "select"]) press(add(tag), "ArrowRight");
+  press(body, "ArrowRight", { altKey: true });
+  body.classList.add("tv-remote");
+  press(body, "ArrowRight");
+  body.classList.remove("tv-remote");
+  assert.equal(video.currentTime, 100);
+
+  act(() => { popup.dispatchEvent(new popup.Event("pagehide")); });
+  press(body, "ArrowRight");
+  assert.equal(video.currentTime, 100, "only while in picture-in-picture");
+});
+
+test("a dialog open when picture-in-picture closes keeps the focus", async (t) => {
+  const { popup } = await floatingPlayer(t);
+  const dialog = window.document.body.appendChild(window.document.createElement("div"));
+  t.after(() => dialog.remove());
+  dialog.setAttribute("role", "dialog");
+  const field = dialog.appendChild(window.document.createElement("input"));
+  field.focus();
+  act(() => { popup.dispatchEvent(new popup.Event("pagehide")); });
+  assert.ok(focused(field));
+});
+
+test("Back in the picture-in-picture window doesn't end the video", async (t) => {
+  let closed = 0;
+  const { player } = await floatingPlayer(t, { onClose() { closed++; } });
+  for (const key of ["Escape", "Backspace"]) fireEvent.keyDown(player.ownerDocument.activeElement, { key });
+  assert.equal(closed, 0);
+});
+
+for (const key of ["Escape", "Backspace"]) {
+  test(`after a click on a control, the first ${key} doesn't leave the player`, (t) => {
+    let closed = 0;
+    const { player, control } = playing(t, { onClose() { closed++; } });
+    const press = () => fireEvent.keyDown(player.ownerDocument.activeElement, { key });
+    pressWithMouse(control);
+    press();
+    assert.equal(closed, 0);
+    press();
+    assert.equal(closed, 1);
+  });
+}
+
+test("Escape leaves the player at once when the bars have hidden since the click, or the picture was clicked", (t) => {
+  let closed = 0;
+  const { player, control } = playing(t, { onClose() { closed++; } });
+  const press = () => fireEvent.keyDown(player.ownerDocument.activeElement, { key: "Escape" });
+  pressWithMouse(control);
+  waitForHide(t);
+  press();
+  assert.equal(closed, 1);
+  pressWithMouse(control);
+  // The browser focuses the player when its picture is clicked
+  fireEvent.pointerDown(player.querySelector("video"), { pointerType: "mouse" });
+  act(() => player.focus());
+  fireEvent.click(player.querySelector("video"), { detail: 1 });
+  press();
+  assert.equal(closed, 2);
+});
+
+test("a tapped control keeps the focus, for screen readers", (t) => {
+  const { control } = playing(t);
+  pressWithMouse(control, "touch");
+  assert.ok(focused(control));
+  // A screen reader's click can also come without a press, after a mouse click
+  pressWithMouse(control);
+  act(() => control.focus());
+  fireEvent.click(control, { detail: 1 });
+  assert.ok(focused(control));
+});
