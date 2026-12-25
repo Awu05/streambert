@@ -162,7 +162,7 @@ body.tv-remote .web-player :focus-visible { outline-width: 5px; }
 .web-player-caption {
   position: absolute; left: 50%; z-index: 1; transform: translateX(-50%);
   width: max-content; max-width: min(92%, 60rem); text-align: center;
-  white-space: pre-line; line-height: 1.35; pointer-events: none; transition: bottom .2s;
+  white-space: pre-line; line-height: 1.6; pointer-events: none; transition: bottom .2s;
 }
 .web-player-caption span {
   padding: .1em .45em; border-radius: 4px; color: #fff; background: rgba(0, 0, 0, .62);
