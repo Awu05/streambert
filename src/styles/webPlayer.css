@@ -37,8 +37,8 @@ body.tv-remote .web-player :focus-visible { outline-width: 5px; }
   bottom: 0; padding-top: 3rem; padding-bottom: max(.75rem, env(safe-area-inset-bottom));
   background: linear-gradient(transparent, rgba(0, 0, 0, .85) 45%);
 }
-.web-player-top[data-visible="false"]:not(:focus-within),
-.web-player-controls[data-visible="false"]:not(:focus-within) { opacity: 0; visibility: hidden; }
+.web-player-top[data-visible="false"],
+.web-player-controls[data-visible="false"] { opacity: 0; visibility: hidden; }
 
 .web-player-timeline {
   display: flex; align-items: center; gap: .75rem;

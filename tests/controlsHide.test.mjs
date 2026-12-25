@@ -1,5 +1,5 @@
-// The player's bars hide while playing, also after a control was clicked
-// (a focused control keeps them on screen through :focus-within).
+// Without input, the player's bars hide after 3 seconds of playing and an open
+// menu closes after 5, wherever the focus is.
 import { window } from "./dom.mjs";
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
@@ -49,19 +49,23 @@ test("a key pressed on a clicked control doesn't keep the bars up", (t) => {
   assert.ok(focused(player), "focus is back on the video");
 });
 
-test("a control reached with the keyboard keeps the focus", (t) => {
-  const { control } = playing(t);
-  fireEvent.keyDown(control.ownerDocument.activeElement, { key: "Tab" });
+test("a control reached with the keyboard gives the focus back too", (t) => {
+  const { player, control } = playing(t);
+  fireEvent.keyDown(player, { key: "Tab" });
   control.focus();
   waitForHide(t);
-  assert.ok(focused(control), "focus stays on the control");
+  assert.ok(focused(player), "focus is back on the video");
+  assert.equal(player.dataset.idle, "true");
 });
 
-test("a control focused without a pointer or key (screen reader) keeps the focus", (t) => {
-  const { control } = playing(t);
-  control.focus();
-  waitForHide(t);
-  assert.ok(focused(control), "focus stays on the control");
+test("moving the focus without a key (screen reader) counts as activity", (t) => {
+  const { player, control } = playing(t);
+  act(() => t.mock.timers.tick(2000));
+  act(() => control.focus());
+  act(() => t.mock.timers.tick(2000));
+  assert.equal(player.dataset.idle, "false");
+  act(() => t.mock.timers.tick(1000));
+  assert.equal(player.dataset.idle, "true");
 });
 
 test("a resting mouse that jitters or repeats its position doesn't keep the bars up", (t) => {
@@ -94,20 +98,16 @@ test("a clicked control still gives the focus back after switching windows", (t)
   assert.ok(focused(player), "focus is back on the video");
 });
 
-for (const [input, handedBack] of [["pointer", true], ["key", false]]) {
-  test(`Options opened with a ${input} and closed with Escape ${handedBack ? "gives the focus back" : "keeps the focus"}`, (t) => {
-    const { player } = playing(t);
-    const options = screen.getByRole("button", { name: "Options" });
-    if (input === "pointer") fireEvent.pointerDown(options);
-    else fireEvent.keyDown(player, { key: "Tab" });
-    options.focus();
-    fireEvent.click(options);
-    fireEvent.keyDown(options.ownerDocument.activeElement, { key: "Escape" });
-    assert.ok(focused(options));
-    waitForHide(t);
-    assert.ok(focused(handedBack ? player : options));
-  });
-}
+test("after closing Options with Escape the bars hide 3 seconds later", (t) => {
+  const { player } = playing(t);
+  const options = screen.getByRole("button", { name: "Options" });
+  fireEvent.click(options);
+  fireEvent.keyDown(options.ownerDocument.activeElement, { key: "Escape" });
+  assert.ok(focused(options));
+  waitForHide(t);
+  assert.ok(focused(player));
+  assert.equal(player.dataset.idle, "true");
+});
 
 const mouseClick = (target) => { fireEvent.pointerDown(target); fireEvent.click(target); };
 
@@ -167,4 +167,84 @@ test("a touch tap on the playing picture shows the hidden bars without pausing",
   fireEvent.click(video);
   assert.equal(player.dataset.idle, "false");
   assert.equal(pauses, 0);
+});
+
+// In steps: the mocked clock starts a timer set during a tick at the tick's end
+const wait = (t, ms) => { for (let left = ms; left > 0; left -= 100) act(() => t.mock.timers.tick(100)); };
+const menuOpen = () => screen.queryByRole("menu") !== null;
+const openMenu = () => mouseClick(screen.getByRole("button", { name: "Options" }));
+
+test("an open menu closes after 5 seconds without input, and the bars go with it", (t) => {
+  const { player } = playing(t);
+  openMenu();
+  wait(t, 4900);
+  assert.ok(menuOpen());
+  wait(t, 100);
+  assert.equal(menuOpen(), false);
+  assert.equal(player.dataset.idle, "true");
+  assert.ok(focused(player), "the keys still reach the player");
+});
+
+for (const [name, input] of [
+  ["a key", (menu) => fireEvent.keyDown(menu.ownerDocument.activeElement, { key: "ArrowDown" })],
+  ["the mouse", (menu) => fireEvent.pointerMove(menu, { clientX: 900, clientY: 400 })],
+  ["the wheel", (menu) => fireEvent.wheel(menu)],
+  ["a touch scroll", (menu) => fireEvent.touchMove(menu)],
+]) {
+  test(`${name} in the menu starts its 5 seconds again`, (t) => {
+    playing(t);
+    openMenu();
+    wait(t, 4000);
+    input(screen.getByRole("menu"));
+    wait(t, 4900);
+    assert.ok(menuOpen());
+    wait(t, 100);
+    assert.equal(menuOpen(), false);
+  });
+}
+
+test("while paused the menu closes, but the bars stay", (t) => {
+  const { player } = playing(t);
+  const video = player.querySelector("video");
+  Object.defineProperty(video, "paused", { configurable: true, value: true });
+  fireEvent(video, new window.Event("pause"));
+  openMenu();
+  wait(t, 5000);
+  assert.equal(menuOpen(), false);
+  assert.equal(player.dataset.idle, "false");
+  assert.ok(focused(player));
+});
+
+test("while paused a focused control keeps the focus", (t) => {
+  const { player, control } = playing(t);
+  const video = player.querySelector("video");
+  Object.defineProperty(video, "paused", { configurable: true, value: true });
+  fireEvent(video, new window.Event("pause"));
+  act(() => control.focus());
+  waitForHide(t);
+  assert.ok(focused(control));
+});
+
+test("a video that plays without having said so still hides the bars", (t) => {
+  const { player } = playing(t);
+  const video = player.querySelector("video");
+  fireEvent(video, new window.Event("pause"));
+  waitForHide(t);
+  assert.equal(player.dataset.idle, "false");
+  fireEvent(video, new window.Event("timeupdate"));
+  assert.equal(player.dataset.idle, "true");
+});
+
+test("a new stream in the same player doesn't stop the wait", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const player = (n) => h(WebPlayer, {
+    src: `http://localhost/${n}.mp4`, kind: "mp4", streamId: `s${n}`, startAt: 0, title: "Show", onClose() {},
+  });
+  const { container, rerender } = render(player(1));
+  const video = container.querySelector("video");
+  Object.defineProperty(video, "paused", { configurable: true, value: false });
+  fireEvent(video, new window.Event("play"));
+  rerender(player(2));
+  waitForHide(t);
+  assert.equal(container.querySelector("[data-web-player]").dataset.idle, "true");
 });
