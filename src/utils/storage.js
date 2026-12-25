@@ -92,7 +92,6 @@ export const STORAGE_KEYS = {
   WATCHED_THRESHOLD: "watchedThreshold",
   PREFERRED_QUALITY: "preferredQuality",
   FIXED_QUALITY: "fixedQuality",
-  CAR_PLAYBACK: "carPlayback",
   HOME_ROW_ORDER: "homeRowOrder",
   HOME_ROW_VISIBLE: "homeRowVisible",
   HOME_VIEW_MODE: "homeViewMode",

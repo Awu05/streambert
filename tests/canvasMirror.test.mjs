@@ -42,7 +42,6 @@ test("mirrorDimensions scales large videos and rejects unusable sizes", () => {
   assert.deepEqual(mirrorDimensions(1280, 720), { width: 1280, height: 720 });
   assert.deepEqual(mirrorDimensions(3840, 2160), { width: 1920, height: 1080 });
   assert.deepEqual(mirrorDimensions(2160, 3840), { width: 1080, height: 1920 });
-  assert.deepEqual(mirrorDimensions(1280, 720, 640), { width: 640, height: 360 });
   assert.equal(mirrorDimensions(0, 720), null);
   assert.equal(mirrorDimensions(1280, -1), null);
   assert.equal(mirrorDimensions(NaN, 720), null);
@@ -104,6 +103,27 @@ test("startCanvasMirror stays hidden until the video has a frame", () => {
   stop();
 });
 
+test("startCanvasMirror hides the canvas while frames can't be copied, and counts the copied ones", () => {
+  const video = new FakeVideo();
+  let broken = false;
+  let copied = 0;
+  const canvas = fakeCanvas({ drawImage() { if (broken) throw new Error("no frame"); } });
+  const stop = startCanvasMirror(video, canvas, () => { copied += 1; });
+  assert.equal(canvas.style.visibility, "visible");
+  assert.equal(copied, 1);
+
+  broken = true;
+  video.runFrame(video.nextFrameId);
+  assert.equal(canvas.style.visibility, "hidden");
+  assert.equal(copied, 1);
+
+  broken = false;
+  video.runFrame(video.nextFrameId);
+  assert.equal(canvas.style.visibility, "visible");
+  assert.equal(copied, 2);
+  stop();
+});
+
 test("startCanvasMirror leaves the canvas hidden when 2D drawing is unavailable", () => {
   const video = new FakeVideo();
   const canvas = fakeCanvas(null);
@@ -141,9 +161,13 @@ test("startCanvasMirror falls back to animation frames without requestVideoFrame
     video.dispatchEvent(new Event("play"));
     assert.equal(calls.length, 2);
     assert.equal(scheduled.length, 1);
+    // A quick pause and play, before the pending frame ran, keeps one loop
+    video.dispatchEvent(new Event("play"));
+    assert.equal(calls.length, 3);
+    assert.equal(scheduled.length, 1);
     const first = scheduled.at(-1);
     frames.get(first)();
-    assert.equal(calls.length, 3);
+    assert.equal(calls.length, 4);
     assert.equal(scheduled.length, 2);
     assert.notEqual(scheduled.at(-1), first);
     const pending = scheduled.at(-1);

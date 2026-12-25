@@ -10,6 +10,7 @@ import {
 } from "../web/hlsStart";
 import { createPlaybackStats } from "../web/playbackStats";
 import { startCanvasMirror } from "../web/canvasMirror";
+import { isCarPlaybackOn, saveCarPlayback } from "../web/carPlayback";
 import PlaybackStatsOverlay from "./PlaybackStatsOverlay";
 import { mapPlayerKey } from "../web/playerKeys";
 import { itemOutcome, panelBackTarget } from "../web/panelNav";
@@ -193,9 +194,7 @@ function Player({
     () => storage.get(STORAGE_KEYS.FIXED_QUALITY) === true,
   );
   const [dashTracks, setDashTracks] = useState(EMPTY_TRACKS);
-  const [carPlayback, setCarPlayback] = useState(
-    () => storage.get(STORAGE_KEYS.CAR_PLAYBACK) === true,
-  );
+  const [carPlayback, setCarPlayback] = useState(isCarPlaybackOn);
   const [hint, setHint] = useState("");
   const [panel, setPanel] = useState(null);
   const pictureInPicture = usePictureInPicture(videoRef, host, home);
@@ -309,8 +308,12 @@ function Player({
     const video = videoRef.current;
     const canvas = canvasRef.current;
     if (!video || !canvas) return undefined;
-    return startCanvasMirror(video, canvas);
+    return startCanvasMirror(video, canvas, () => playbackStats.current?.frameCopied());
   }, [carPlayback, src, kind, streamId]);
+  // A reminder for every video, not only when the mode is turned on
+  useEffect(() => {
+    if (carPlayback && started) showHint(callbacks.current.t("player.carPlaybackHint"), 4500);
+  }, [carPlayback, started]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -329,6 +332,7 @@ function Player({
     setLevels([]);
     setQuality(-1);
     setDashTracks(EMPTY_TRACKS);
+    setHint("");
     const stats = createPlaybackStats();
     playbackStats.current = stats;
     const stallStarted = () => { if (!video.seeking && video.currentTime > 0) stats.stallStarted(); };
@@ -660,8 +664,7 @@ function Player({
   function toggleCarPlayback() {
     const next = !carPlayback;
     setCarPlayback(next);
-    storage.set(STORAGE_KEYS.CAR_PLAYBACK, next);
-    if (next) showHint(t("player.carPlaybackHint"), 4500);
+    saveCarPlayback(next);
   }
   function fullscreen() {
     if (pictureInPicture.floating) return;
@@ -907,7 +910,8 @@ function Player({
       {selected && !pictureInPicture.native && caption && <div className="web-player-caption" aria-live="polite"
         style={{ bottom: captionBottom, fontSize: captionSize }}><span>{caption}</span></div>}
       {overlay}
-      {showStats && <PlaybackStatsOverlay videoRef={videoRef} hlsRef={hls} statsRef={playbackStats} kind={kind} />}
+      {showStats && <PlaybackStatsOverlay videoRef={videoRef} hlsRef={hls} statsRef={playbackStats} kind={kind}
+        carPlayback={carPlayback} />}
       {hint && <div className="web-player-hint" role="status">{hint}</div>}
       {showSkip && (
         <button ref={attachSkipButton} className="btn btn-secondary web-player-skip" onClick={skipCurrentSegment}>

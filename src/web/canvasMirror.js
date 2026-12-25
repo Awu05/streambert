@@ -1,26 +1,28 @@
-// A Tesla browser keeps decoding and playing a <video> while the car is in
-// gear, but hides the picture. Copying each frame onto a canvas keeps it
-// visible there (the vehicle does not suppress canvas output).
+// Copies a <video> onto a canvas, for a Tesla browser that hides the video's
+// picture while the car is in gear. This only helps if the car keeps decoding
+// the video, which hasn't been confirmed in one: the "Car canvas" line in
+// Playback stats shows whether frames and the video's clock still advance.
 const MIRROR_MAX_DIMENSION = 1920;
 const MIRROR_EVENTS = ["loadedmetadata", "loadeddata", "canplay", "playing", "pause", "seeked", "resize"];
 
-export function mirrorDimensions(width, height, maxDimension = MIRROR_MAX_DIMENSION) {
+export function mirrorDimensions(width, height) {
   if (!(Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0)) return null;
-  const limit = Number.isFinite(maxDimension) && maxDimension > 0 ? maxDimension : Infinity;
-  const scale = Math.min(1, limit / Math.max(width, height));
+  const scale = Math.min(1, MIRROR_MAX_DIMENSION / Math.max(width, height));
   return {
     width: Math.max(1, Math.round(width * scale)),
     height: Math.max(1, Math.round(height * scale)),
   };
 }
 
-// Draws video frames onto canvas until stop() is called. The canvas stays
-// hidden until a frame has been drawn, so a browser that cannot copy the
-// video never covers it with a black rectangle.
-export function startCanvasMirror(video, canvas, { maxDimension = MIRROR_MAX_DIMENSION } = {}) {
+// Draws video frames onto canvas until stop() is called, reporting each one to
+// onCopy. The canvas stays hidden until a frame has been copied, and is
+// transparent, so the video still shows through if the browser draws nothing.
+// A browser that draws black instead of the frame can't be told apart from a
+// dark scene, and does cover the video.
+export function startCanvasMirror(video, canvas, onCopy) {
   let context = null;
   try {
-    context = canvas.getContext("2d", { alpha: false });
+    context = canvas.getContext("2d");
   } catch {}
   canvas.style.visibility = "hidden";
   if (!context) return () => {};
@@ -32,16 +34,18 @@ export function startCanvasMirror(video, canvas, { maxDimension = MIRROR_MAX_DIM
 
   function draw() {
     if (stopped || video.readyState < 2) return;
-    const size = mirrorDimensions(video.videoWidth, video.videoHeight, maxDimension);
+    const size = mirrorDimensions(video.videoWidth, video.videoHeight);
     if (!size) return;
     try {
       if (canvas.width !== size.width) canvas.width = size.width;
       if (canvas.height !== size.height) canvas.height = size.height;
       context.drawImage(video, 0, 0, size.width, size.height);
-      canvas.style.visibility = "visible";
     } catch {
       canvas.style.visibility = "hidden";
+      return;
     }
+    canvas.style.visibility = "visible";
+    onCopy?.();
   }
 
   function scheduleFrame() {
