@@ -171,6 +171,7 @@ function Player({
   const hintTimer = useRef(null);
   const lastDown = useRef(null);
   const pointerType = useRef("mouse");
+  const pressedInPanel = useRef(false);
   // The last input in the player ("pointer" or "key"), and the one that put
   // the focus where it is
   const lastInput = useRef(null);
@@ -713,6 +714,21 @@ function Player({
     // would otherwise stay up (focus is on Options) until the next input
     showControls();
   }
+  // A click outside the open panel closes it, and the clicked control still
+  // does its job. The panels' own buttons close or switch it themselves. A drag that started in the panel (selecting text) isn't a
+  // click outside.
+  function closePanelOnOutsideClick({ target }) {
+    if (!panel || pressedInPanel.current) return;
+    if ([panelRef, optionsButton, episodesButton].some((ref) => ref.current?.contains(target))) return;
+    // Unlike closePanel, leave the focus where the click put it
+    setPanel(null);
+    showControls();
+  }
+  function handlePointerDown({ target, pointerType: type }) {
+    pointerType.current = type;
+    lastInput.current = "pointer";
+    pressedInPanel.current = !!panelRef.current?.contains(target);
+  }
   function panelBack() {
     const target = panelBackTarget(panel, allMenus, episodePanels);
     if (!target) return closePanel();
@@ -916,7 +932,7 @@ function Player({
       data-floating={pictureInPicture.floating}
       data-idle={!visible} aria-label={title} style={accent ? { "--wp-accent": accent } : undefined}
       onKeyDown={handleKey} onPointerMove={handlePointerMove} onClickCapture={unmuteOnClick}
-      onPointerDown={(event) => { pointerType.current = event.pointerType; lastInput.current = "pointer"; }}
+      onClick={closePanelOnOutsideClick} onPointerDown={handlePointerDown}
       onFocus={handleFocus}>
       <video ref={videoRef} playsInline preload="metadata" onClick={handleVideoClick}
         onTimeUpdate={updateAt} onDurationChange={() => {
