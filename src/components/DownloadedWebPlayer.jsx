@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { storage } from "../utils/storage";
+import { storage, STORAGE_KEYS } from "../utils/storage";
 import { recordProgress } from "../utils/progressTracking";
 import { apiRequest } from "../web/bridge";
 import { languageLabel } from "../web/subtitleLabel";
@@ -38,7 +38,8 @@ export default function DownloadedWebPlayer({ download, progressKey, onClose, sa
       src: state.links.subtitles[index],
       lang: subtitle.lang || "und",
       label: subtitle.label || languageLabel(subtitle.lang, `Subtitles ${index + 1}`),
-      // Like the desktop app (which hands the file to the video player), start with subtitles on.
+      // Like the desktop app (which hands the file to the video player), start
+      // with subtitles on: these, if none are in the preferred language.
       default: index === 0,
     })).filter((track) => track.src);
     return createPortal(<WebPlayer title={download.name} src={state.links.src} kind="mp4" startAt={storage.get("dlTime_" + key)}
@@ -47,7 +48,7 @@ export default function DownloadedWebPlayer({ download, progressKey, onClose, sa
         // Older TV downloads only know the source numbering, which can differ from
         // TMDB's, so their credits times aren't trusted to mark the episode watched.
         creditsWatched: download.mediaType !== "tv" || download.tmdbEpisode != null }}
-      subtitles={subtitles} onClose={onClose} onError={(message, detail) => setState({ mode: "error", message, detail })}
+      subtitles={subtitles} subtitleLanguage={storage.get(STORAGE_KEYS.SUBTITLE_LANG) || "en"} onClose={onClose} onError={(message, detail) => setState({ mode: "error", message, detail })}
       onProgress={(value) => recordProgress(value, {
         progressKey: key, watchedThreshold: storage.get("watchedThreshold") ?? 120,
         alreadyMarked: marked,

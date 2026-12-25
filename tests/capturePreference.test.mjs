@@ -30,7 +30,6 @@ const capture = createHiddenPageCapture({
   BrowserWindow: FakeWindow,
   clickPlayDeep: async () => {},
   buildCleanUserAgent: () => "test",
-  extractSubtitleLang: () => "en",
   fetchPlaylist: async (url, headers) => {
     assert.equal(headers.Referer, "https://player.example/");
     return { url, status: playlists.has(url) ? 200 : 404, text: async () => playlists.get(url) };
@@ -104,4 +103,27 @@ test("capture keeps the first HLS rendition when a later master is unrelated", a
     [0, unrelated, "application/vnd.apple.mpegurl"],
   ]);
   assert.equal(media.url, rendition);
+});
+
+test("only real subtitle files are captured", { timeout: 20000 }, async () => {
+  const address = (name) => "https://cdn.example/" + name;
+  playlists.set(address("a1.vtt"), "WEBVTT\n\n00:00.000 --> 00:05.000\nsprite.jpg#xywh=0,0,160,90\n");
+  playlists.set(address("b2.vtt"), "WEBVTT\n\n00:00.000 --> 00:05.000\nHello\n");
+  const vtt = (name) => [0, address(name), "text/vtt"];
+  const { subtitles } = await chosen([
+    vtt("a1.vtt"), vtt("b2.vtt"), vtt("c3.vtt"), vtt("en.vtt"), vtt("thumbnails.vtt"),
+    [0, address("s.m3u8"), "application/vnd.apple.mpegurl"],
+  ]);
+  // c3 can't be checked (404), so it stays
+  assert.deepEqual(subtitles, [
+    { url: address("b2.vtt"), lang: "unknown" }, { url: address("c3.vtt"), lang: "unknown" }, { url: address("en.vtt"), lang: "en" },
+  ]);
+});
+
+test("a subtitle check that never answers doesn't hold up the stream", { timeout: 20000 }, async () => {
+  playlists.set("https://cdn.example/slow.vtt", new Promise(() => {}));
+  const { subtitles } = await chosen([
+    [0, "https://cdn.example/slow.vtt", "text/vtt"], [0, "https://cdn.example/t.m3u8", "application/vnd.apple.mpegurl"],
+  ]);
+  assert.equal(subtitles.length, 1);
 });

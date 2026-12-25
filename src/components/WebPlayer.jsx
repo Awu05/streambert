@@ -127,6 +127,7 @@ const POINTER_MOVE_MIN = 4;
  * first one first. A menu's `parent` is where Back goes; an item opens the
  * menu named by its `submenu`, or goes on to its `next` once chosen.
  * Subtitles: { src, lang, label, default? }. A new pickedSubtitle selects that track.
+ * With `subtitleLanguage` they start on, in that language if possible.
  * `subtitleChoice` is a ref that keeps the user's choice for the next player.
  */
 export default function WebPlayer(props) {
@@ -141,7 +142,8 @@ export default function WebPlayer(props) {
 }
 
 function Player({
-  src, kind, streamId, startAt, subtitles = EMPTY_TRACKS, pickedSubtitle, subtitleChoice, title, accent, onProgress, onEnded,
+  src, kind, streamId, startAt, subtitles = EMPTY_TRACKS, pickedSubtitle, subtitleLanguage, subtitleChoice,
+  title, accent, onProgress, onEnded,
   onClose, onError, onNext, overlay, menus = [], episodePanels, skipMedia,
   host, home,
 }) {
@@ -207,9 +209,11 @@ function Player({
   const [hint, setHint] = useState("");
   const [panel, setPanel] = useState(null);
   const pictureInPicture = usePictureInPicture(videoRef, host, home);
-  const { tracks, selected, selectTrack, toggleSubtitles, caption } = useSubtitles(
-    videoRef, subtitles, pickedSubtitle, pictureInPicture.native, dash, dashTracks, subtitleChoice,
-  );
+  const { tracks, selected, selectTrack, toggleSubtitles, caption, reuseTracks } = useSubtitles({
+    videoRef, stream: `${kind} ${streamId} ${src}`, subtitles, pickedSubtitle,
+    preferredLanguage: subtitleLanguage, savedChoice: subtitleChoice,
+    nativePictureInPicture: pictureInPicture.native, dashRef: dash, dashTracks,
+  });
   const picture = usePictureBox(videoRef);
   const { tmdbId, mediaType, season, episode, malId, animeEpisode, creditsWatched = true } = skipMedia || {};
   const hasSkipMedia = Boolean(tmdbId || malId);
@@ -411,9 +415,11 @@ function Player({
           player.on(MediaPlayer.events.TEXT_TRACKS_ADDED, ({ tracks }) => {
             if (cancelled) return;
             const native = Array.from(video.textTracks);
-            setDashTracks(tracks.map(({ id, lang, kind }) => native.find((track) =>
+            const used = tracks.map(({ id, lang, kind }) => native.find((track) =>
               track.label === String(id ?? lang ?? "") && track.language === (lang ?? "") && track.kind === kind,
-            )));
+            ));
+            setDashTracks(used);
+            reuseTracks((track) => used.includes(track));
           });
           player.on(MediaPlayer.events.STREAM_INITIALIZED, () => {
             if (cancelled) return;
@@ -502,6 +508,10 @@ function Player({
           }
         }
         instance.on(Hls.Events.FRAG_BUFFERED, alignFirstBuffer);
+        instance.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_, { subtitleTracks }) => {
+          const same = (a, b) => (a || "").toLowerCase() === (b || "").toLowerCase();
+          reuseTracks(({ label, language }) => subtitleTracks.some(({ name, lang }) => same(name, label) && same(lang, language)));
+        });
         instance.loadSource(src);
         instance.attachMedia(video);
       }).catch((error) => { if (!cancelled) callbacks.current.onError?.(error.message); });
@@ -555,7 +565,7 @@ function Player({
       video.removeAttribute("src");
       video.load();
     };
-  }, [src, kind, streamId]);
+  }, [src, kind, streamId, reuseTracks]);
 
   // TV remote mode: when the next-episode prompt appears while the video has
   // focus, move focus to it so OK plays the next episode (Back returns to the

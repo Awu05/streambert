@@ -154,17 +154,90 @@ test("leaving iOS full screen in an episode without subtitles doesn't turn them 
   assert.equal(shown(), null);
 });
 
-test("a track inside the stream stays chosen over the next episode's default", () => {
-  const inside = { kind: "subtitles", mode: "disabled", label: "Signs", language: "en", addEventListener() {}, removeEventListener() {} };
-  const { rerender } = render(player(1, english(1)));
+// jsdom has no in-stream tracks: these stand in, as hls.js would add them
+const inStream = (label, language) => ({ kind: "subtitles", mode: "disabled", label, language, addEventListener() {}, removeEventListener() {} });
+function addTracks(...added) {
   const { textTracks } = document.querySelector("video");
-  Object.assign(textTracks, { 0: inside, length: 1 });
+  for (const entry of added) textTracks[textTracks.length++] = entry;
   act(() => { textTracks.dispatchEvent(new window.Event("addtrack")); });
+}
+function reuseTrack(entry) {
+  const event = Object.assign(new window.Event("addtrack"), { track: entry });
+  act(() => { document.querySelector("video").dispatchEvent(event); });
+}
+const pickInOptions = (name) => {
   fireEvent.click(screen.getByRole("button", { name: "Options" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: /Subtitles/ }));
-  fireEvent.click(screen.getByRole("menuitemradio", { name: "Signs" }));
-  assert.equal(inside.mode, "hidden");
+  fireEvent.click(screen.getByRole("menuitem", { name: /^Subtitles/ }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name }));
+};
+
+test("a track inside the stream stays chosen over the next episode's default", () => {
+  const { rerender } = render(player(1, english(1)));
+  const signs = inStream("Signs", "en");
+  addTracks(signs);
+  pickInOptions("Signs");
+  assert.equal(signs.mode, "hidden");
   rerender(player(2, english(2)));
+  reuseTrack(signs);
   assert.equal(shown(), null);
-  assert.equal(inside.mode, "hidden");
+  assert.equal(signs.mode, "hidden");
+});
+
+test("an emptied track of the last stream isn't used or listed", () => {
+  const { rerender } = render(player(1, [], { subtitleLanguage: "en" }));
+  const old = inStream("English", "en");
+  addTracks(old);
+  assert.equal(old.mode, "hidden");
+  const next = (props) => player(2, [{ ...track(2, "Subtitles"), lang: "und" }], { subtitleLanguage: "en", ...props });
+  rerender(next());
+  assert.equal(shown(), "/s/2/Subtitles.vtt");
+  assert.equal(old.mode, "disabled");
+  fireEvent.click(screen.getByRole("button", { name: "Options" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /^Subtitles/ }));
+  assert.equal(screen.queryByRole("menuitemradio", { name: "English" }) === null, true);
+});
+
+test("a track inside the stream starts on in the preferred language, and is found by language later", () => {
+  const { rerender } = render(player(1, [], { subtitleLanguage: "fr" }));
+  const [en, fr] = [inStream("English", "en"), inStream("French", "fr")];
+  addTracks(en, fr);
+  assert.deepEqual([en.mode, fr.mode], ["disabled", "hidden"]);
+  rerender(player(2, [], { subtitleLanguage: "fr" }));
+  const other = inStream("Français", "fra");
+  addTracks(other);
+  assert.deepEqual([en.mode, fr.mode, other.mode], ["disabled", "disabled", "hidden"]);
+});
+
+test("English inside the stream is used when the preferred language is missing", () => {
+  render(player(1, [], { subtitleLanguage: "fr" }));
+  const [ar, en] = [inStream("Arabic", "ar"), inStream("English", "en")];
+  addTracks(ar, en);
+  assert.deepEqual([ar.mode, en.mode], ["disabled", "hidden"]);
+});
+
+test("the preferred language is used when the picked one is missing", () => {
+  const spanish = { ...track(1, "Spanish"), lang: "es" };
+  const { rerender } = render(player(1, [spanish], { pickedSubtitle: spanish, subtitleLanguage: "fr" }));
+  rerender(player(2, [track(2, "English"), { ...track(2, "French"), lang: "fr" }], { subtitleLanguage: "fr" }));
+  assert.equal(shown(), "/s/2/French.vtt");
+});
+
+test("the same name in another language isn't the chosen track", () => {
+  const picked = { ...track(1, "4"), lang: "fr" };
+  const { rerender } = render(player(1, [picked], { pickedSubtitle: picked }));
+  rerender(player(2, [{ ...track(2, "4"), lang: "de" }, { ...track(2, "5"), lang: "fr" }]));
+  assert.equal(shown(), "/s/2/5.vtt");
+});
+
+for (const [preferred, expected] of [["zh-CN", "zh"], ["zh-TW", "zh-Hant"], ["pt-PT", "pt-PT"], ["pt", "pt-BR"]]) {
+  test(`${preferred} prefers ${expected} to its other variants`, () => {
+    const variants = ["zh-Hant", "zh", "pt-BR", "pt-PT"].map((lang) => ({ ...track(1, lang), lang }));
+    render(player(1, variants, { subtitleLanguage: preferred }));
+    assert.equal(shown(), `/s/1/${expected}.vtt`);
+  });
+}
+
+test("the same script is closer than another one", () => {
+  render(player(1, ["zh-TW", "zh-SG"].map((lang) => ({ ...track(1, lang), lang })), { subtitleLanguage: "zh-CN" }));
+  assert.equal(shown(), "/s/1/zh-SG.vtt");
 });

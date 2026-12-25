@@ -1,34 +1,57 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { baseLanguage } from "./subtitleLabel";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { baseLanguage, languageCloseness } from "./subtitleLabel";
 
 // The cue's plain text, without WebVTT markup such as <i> or <b>.
 const cueText = (cue) => (cue.getCueAsHTML ? cue.getCueAsHTML().textContent : cue.text || "").trim();
 const isCaption = (track) => track.kind === "captions" || track.kind === "subtitles";
 const FILE_TRACKS = "track[data-player-subtitle]";
 
+const speaks = (language) => (track) => baseLanguage(track.lang) === language;
+
+// The track in the language closest to `lang`: "zh-CN" prefers "zh" (also
+// Simplified) to "zh-TW". Among equals the default track, then the first one.
+function inLanguage(tracks, lang) {
+  const language = baseLanguage(lang);
+  if (!language) return undefined;
+  const score = (track) => languageCloseness(track.lang, lang) + (track.default ? 0.5 : 0);
+  return tracks.filter(speaks(language)).reduce((best, track) => (best && score(best) >= score(track) ? best : track), undefined);
+}
+
+// Tracks named like `track`. DASH names can be mere numbers, which mean another
+// language in the next episode.
+const namesakes = (tracks, track) => tracks.filter(({ label, lang }) => label === track.label &&
+  (!baseLanguage(lang) || !baseLanguage(track.lang) || baseLanguage(lang) === baseLanguage(track.lang)));
+
 // What the user chose, as { off, track }, applied to the tracks there are now.
 // The next episode has other files, so the track is found again by its name (and
-// position among tracks of that name), then by its language. Without a match,
-// or a choice, the default track is on.
+// position among its namesakes), then by its language. Without a match, or a
+// choice, it is the preferred language, the default track, one that may be the
+// preferred language, or English.
 const NO_CHOICE = { off: false, track: null };
-function chosenTrack(tracks, { off, track }) {
+function chosenTrack(tracks, { off, track }, preferred) {
   if (off) return undefined;
-  const sameName = track ? tracks.filter(({ label }) => label === track.label) : [];
-  const language = track && baseLanguage(track.lang);
-  const sameLanguage = language ? tracks.filter(({ lang }) => baseLanguage(lang) === language) : [];
-  return sameName[track?.position] ?? sameName[0]
-    ?? sameLanguage.find((entry) => entry.default) ?? sameLanguage[0]
-    ?? tracks.find((entry) => entry.default);
+  const named = track ? namesakes(tracks, track) : [];
+  return named[track?.position] ?? named[0]
+    ?? inLanguage(tracks, track?.lang)
+    ?? inLanguage(tracks, preferred)
+    ?? tracks.find((entry) => entry.default)
+    ?? (preferred ? tracks.find(speaks(null)) ?? inLanguage(tracks, "en") : undefined);
 }
 
 /**
+ * `stream` identifies the video playing. `preferredLanguage`: subtitles start
+ * on, in this language if possible; without it only a default track starts on.
  * `savedChoice`: a ref that keeps the user's choice when the player is replaced.
- * It can start as { off: false, track: { lang } }, the language to begin with.
  */
-export function useSubtitles(videoRef, subtitles, pickedSubtitle, nativePictureInPicture, dashRef, dashTracks, savedChoice) {
+export function useSubtitles({
+  videoRef, stream, subtitles, pickedSubtitle, preferredLanguage, savedChoice, nativePictureInPicture, dashRef, dashTracks,
+}) {
   const [choice, setChoice] = useState(() => savedChoice?.current ?? NO_CHOICE);
   useEffect(() => { if (savedChoice) savedChoice.current = choice; }, [choice, savedChoice]);
   const [embedded, setEmbedded] = useState([]);
+  // Tracks of earlier streams. They can't be removed from the <video>, only
+  // emptied, until the current stream uses them again (reuseTracks).
+  const leftovers = useRef(new Set());
   const [caption, setCaption] = useState("");
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
 
@@ -47,13 +70,13 @@ export function useSubtitles(videoRef, subtitles, pickedSubtitle, nativePictureI
       lang: track.language,
     })),
   ], [subtitles, embedded]);
-  const selected = chosenTrack(tracks, choice);
+  const selected = chosenTrack(tracks, choice, preferredLanguage);
   const active = selected?.id ?? null;
 
   function selectTrack(id) {
     const track = tracks.find((entry) => entry.id === id);
     if (!track) return setChoice((previous) => ({ ...previous, off: true }));
-    const position = tracks.filter(({ label }) => label === track.label).indexOf(track);
+    const position = namesakes(tracks, track).indexOf(track);
     setChoice({ off: false, track: { label: track.label, lang: track.lang, position } });
   }
   const current = useRef({});
@@ -63,24 +86,45 @@ export function useSubtitles(videoRef, subtitles, pickedSubtitle, nativePictureI
     if (pickedSubtitle) current.current.selectTrack(pickedSubtitle.src);
   }, [pickedSubtitle]);
 
+  const embeddedTracks = useCallback(() => {
+    const video = videoRef.current;
+    const files = new Set(Array.from(video.querySelectorAll(FILE_TRACKS), (element) => element.track));
+    return Array.from(video.textTracks).filter((track) => isCaption(track) && !files.has(track));
+  }, [videoRef]);
+  const updateEmbedded = useCallback(() => {
+    const next = embeddedTracks().filter((track) => !leftovers.current.has(track));
+    setEmbedded((previous) => next.length === previous.length && next.every((track, index) => track === previous[index])
+      ? previous : next);
+  }, [embeddedTracks]);
+  // The current stream uses these tracks, also if an earlier one made them
+  const reuseTracks = useCallback((matches) => {
+    for (const track of leftovers.current) if (matches(track)) leftovers.current.delete(track);
+    updateEmbedded();
+  }, [updateEmbedded]);
+
+  const shownStream = useRef(stream);
+  useEffect(() => {
+    if (shownStream.current === stream) return;
+    shownStream.current = stream;
+    leftovers.current = new Set(embeddedTracks());
+    updateEmbedded();
+  }, [stream, embeddedTracks, updateEmbedded]);
+
   useEffect(() => {
     const video = videoRef.current;
-    const textTracks = video.textTracks;
-    function update() {
-      const files = new Set(Array.from(video.querySelectorAll(FILE_TRACKS), (element) => element.track));
-      const next = Array.from(textTracks).filter((track) => isCaption(track) && !files.has(track));
-      setEmbedded((previous) => next.length === previous.length && next.every((track, index) => track === previous[index])
-        ? previous : next);
-    }
-
-    update();
-    textTracks.addEventListener("addtrack", update);
-    textTracks.addEventListener("removetrack", update);
+    const { textTracks } = video;
+    // hls.js announces closed captions it reuses on the video itself
+    const reused = (event) => reuseTracks((track) => track === event.track);
+    updateEmbedded();
+    textTracks.addEventListener("addtrack", updateEmbedded);
+    textTracks.addEventListener("removetrack", updateEmbedded);
+    video.addEventListener("addtrack", reused);
     return () => {
-      textTracks.removeEventListener("addtrack", update);
-      textTracks.removeEventListener("removetrack", update);
+      textTracks.removeEventListener("addtrack", updateEmbedded);
+      textTracks.removeEventListener("removetrack", updateEmbedded);
+      video.removeEventListener("addtrack", reused);
     };
-  }, [videoRef]);
+  }, [videoRef, updateEmbedded, reuseTracks]);
 
   // iOS full screen: keep whatever is chosen in its menu when it closes.
   useEffect(() => {
@@ -157,11 +201,11 @@ export function useSubtitles(videoRef, subtitles, pickedSubtitle, nativePictureI
   function toggleSubtitles() {
     if (selected) return selectTrack(null);
     const shown = { ...choice, off: false };
-    if (chosenTrack(tracks, shown)) setChoice(shown);
+    if (chosenTrack(tracks, shown, preferredLanguage)) setChoice(shown);
     else if (tracks.length) selectTrack(tracks[0].id);
   }
 
-  return { tracks, selected, selectTrack, toggleSubtitles, caption };
+  return { tracks, selected, selectTrack, toggleSubtitles, caption, reuseTracks };
 }
 
 /** The picture's height inside the video element and the letterbox gap below it. */
