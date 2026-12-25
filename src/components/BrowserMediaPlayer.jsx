@@ -80,6 +80,7 @@ export default function BrowserMediaPlayer({
   const [showSources, setShowSources] = useState(false);
   const [status, setStatus] = useState({ mode: "loading" });
   const [customTracks, setCustomTracks] = useState([]);
+  const subtitleChoice = useRef(null);
   const marked = useRef(false);
   const savedPosition = () => storage.get("dlTime_" + progressKey) || 0;
   const progressStart = useRef(savedPosition());
@@ -218,7 +219,7 @@ export default function BrowserMediaPlayer({
     );
     return createPortal(<WebPlayer streamId={stream.streamId}
       src={stream.src} kind={stream.kind} startAt={progressStart.current} subtitles={subtitles}
-      pickedSubtitle={customTracks[customTracks.length - 1]}
+      pickedSubtitle={customTracks[customTracks.length - 1]} subtitleChoice={subtitleChoice}
       skipMedia={{ tmdbId: itemId, mediaType, season: tmdbSeason, episode: tmdbEpisode,
         malId: stream.animeEpisode?.malId, animeEpisode: stream.animeEpisode?.number }}
       title={title} accent={accent} onClose={onClose}

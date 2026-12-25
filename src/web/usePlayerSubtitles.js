@@ -1,56 +1,71 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { trackLanguage } from "./subtitleLabel";
 
 // The cue's plain text, without WebVTT markup such as <i> or <b>.
 const cueText = (cue) => (cue.getCueAsHTML ? cue.getCueAsHTML().textContent : cue.text || "").trim();
 const isCaption = (track) => track.kind === "captions" || track.kind === "subtitles";
 const FILE_TRACKS = "track[data-player-subtitle]";
 
-export function useSubtitles(videoRef, streamId, subtitles, pickedSubtitle, nativePictureInPicture, dashRef, dashTracks) {
-  const [selection, setSelection] = useState(() => {
-    const src = subtitles.find((track) => track.default)?.src ?? null;
-    return { active: src, last: src };
-  });
+// "eng" and "en-US" → "en"; null when unknown
+function baseLanguage(code) {
+  const value = trackLanguage(code);
+  if (value === "und") return null;
+  try { return new Intl.Locale(value).language; } catch { return value.toLowerCase(); }
+}
+
+// What the user chose, as { off, track }, applied to the tracks there are now.
+// The next episode has other files, so the track is found again by its name (and
+// position among tracks of that name), then by its language. Without a match,
+// or a choice, the default track is on.
+const NO_CHOICE = { off: false, track: null };
+function chosenTrack(tracks, { off, track }) {
+  if (off) return undefined;
+  const sameName = track ? tracks.filter(({ label }) => label === track.label) : [];
+  const language = track && baseLanguage(track.lang);
+  const sameLanguage = language ? tracks.filter(({ lang }) => baseLanguage(lang) === language) : [];
+  return sameName[track?.position] ?? sameName[0]
+    ?? sameLanguage.find((entry) => entry.default) ?? sameLanguage[0]
+    ?? tracks.find((entry) => entry.default);
+}
+
+/** `savedChoice`: a ref that keeps the user's choice when the player is replaced. */
+export function useSubtitles(videoRef, subtitles, pickedSubtitle, nativePictureInPicture, dashRef, dashTracks, savedChoice) {
+  const [choice, setChoice] = useState(() => savedChoice?.current ?? NO_CHOICE);
+  useEffect(() => { if (savedChoice) savedChoice.current = choice; }, [choice, savedChoice]);
   const [embedded, setEmbedded] = useState([]);
   const [caption, setCaption] = useState("");
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
-  const selectTrack = useCallback((src) => {
-    setSelection((previous) => previous.active === src ? previous : { active: src, last: src ?? previous.last });
-  }, []);
 
   const tracks = useMemo(() => [
     ...subtitles.map((track, index) => ({
       id: track.src,
       key: `file-${index}`,
       label: track.label || track.lang || `Track ${index + 1}`,
+      lang: track.lang,
       default: track.default,
     })),
     ...embedded.map((track, index) => ({
       id: track,
       key: `embedded-${index}`,
       label: track.label || track.language || `Track ${subtitles.length + index + 1}`,
+      lang: track.language,
     })),
   ], [subtitles, embedded]);
-  const selected = tracks.find((track) => track.id === selection.active);
+  const selected = chosenTrack(tracks, choice);
+  const active = selected?.id ?? null;
 
-  // The next episode plays in the same player with its own subtitle files: keep
-  // the chosen language, or start with the default unless they were turned off.
-  const shown = useRef({ streamId, subtitles });
-  useEffect(() => {
-    const before = shown.current;
-    shown.current = { streamId, subtitles };
-    if (before.streamId === streamId) return;
-    setSelection((previous) => {
-      const turnedOff = previous.active === null && previous.last !== null;
-      if (turnedOff) return previous;
-      const label = before.subtitles.find((track) => track.src === previous.active)?.label;
-      const next = subtitles.find((track) => label && track.label === label) ?? subtitles.find((track) => track.default);
-      return next ? { active: next.src, last: next.src } : previous;
-    });
-  }, [streamId, subtitles]);
+  function selectTrack(id) {
+    const track = tracks.find((entry) => entry.id === id);
+    if (!track) return setChoice((previous) => ({ ...previous, off: true }));
+    const position = tracks.filter(({ label }) => label === track.label).indexOf(track);
+    setChoice({ off: false, track: { label: track.label, lang: track.lang, position } });
+  }
+  const current = useRef({});
+  current.current = { selectTrack, active };
 
   useEffect(() => {
-    if (pickedSubtitle) selectTrack(pickedSubtitle.src);
-  }, [pickedSubtitle, selectTrack]);
+    if (pickedSubtitle) current.current.selectTrack(pickedSubtitle.src);
+  }, [pickedSubtitle]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -78,7 +93,9 @@ export function useSubtitles(videoRef, streamId, subtitles, pickedSubtitle, nati
     const end = () => {
       const track = Array.from(video.textTracks).find((entry) => isCaption(entry) && entry.mode === "showing");
       const file = Array.from(video.querySelectorAll(FILE_TRACKS)).find((element) => element.track === track);
-      selectTrack(file?.getAttribute("src") ?? track ?? null);
+      const shown = file?.getAttribute("src") ?? track ?? null;
+      // Not a choice: this episode may have no subtitles to show
+      if (shown !== current.current.active) current.current.selectTrack(shown);
       setNativeFullscreen(false);
     };
     video.addEventListener("webkitbeginfullscreen", begin);
@@ -87,15 +104,15 @@ export function useSubtitles(videoRef, streamId, subtitles, pickedSubtitle, nati
       video.removeEventListener("webkitbeginfullscreen", begin);
       video.removeEventListener("webkitendfullscreen", end);
     };
-  }, [videoRef, selectTrack]);
+  }, [videoRef]);
 
   useEffect(() => {
     const video = videoRef.current;
     const textTracks = Array.from(video.textTracks).filter(isCaption);
-    const file = typeof selection.active === "string"
-      ? Array.from(video.querySelectorAll(FILE_TRACKS)).find((element) => element.getAttribute("src") === selection.active)
+    const file = typeof active === "string"
+      ? Array.from(video.querySelectorAll(FILE_TRACKS)).find((element) => element.getAttribute("src") === active)
       : null;
-    const chosen = typeof selection.active === "string" ? file?.track : selection.active;
+    const chosen = typeof active === "string" ? file?.track : active;
     const dash = dashRef.current;
     if (dash && dashTracks.length) {
       const index = chosen ? dashTracks.indexOf(chosen) : -1;
@@ -139,17 +156,13 @@ export function useSubtitles(videoRef, streamId, subtitles, pickedSubtitle, nati
       video.removeEventListener("loadedmetadata", applyModes);
       chosen?.removeEventListener("cuechange", update);
     };
-  }, [videoRef, selection.active, subtitles, embedded, nativeFullscreen, nativePictureInPicture, dashRef, dashTracks]);
+  }, [videoRef, active, subtitles, embedded, nativeFullscreen, nativePictureInPicture, dashRef, dashTracks]);
 
   function toggleSubtitles() {
-    if (selected) {
-      selectTrack(null);
-      return;
-    }
-    const track = tracks.find(({ id }) => id === selection.last)
-      ?? tracks.find((track) => track.default)
-      ?? tracks[0];
-    selectTrack(track?.id ?? null);
+    if (selected) return selectTrack(null);
+    const shown = { ...choice, off: false };
+    if (chosenTrack(tracks, shown)) setChoice(shown);
+    else if (tracks.length) selectTrack(tracks[0].id);
   }
 
   return { tracks, selected, selectTrack, toggleSubtitles, caption };

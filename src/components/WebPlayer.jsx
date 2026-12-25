@@ -127,6 +127,7 @@ const POINTER_MOVE_MIN = 4;
  * first one first. A menu's `parent` is where Back goes; an item opens the
  * menu named by its `submenu`, or goes on to its `next` once chosen.
  * Subtitles: { src, lang, label, default? }. A new pickedSubtitle selects that track.
+ * `subtitleChoice` is a ref that keeps the user's choice for the next player.
  */
 export default function WebPlayer(props) {
   const home = useRef(null);
@@ -140,7 +141,7 @@ export default function WebPlayer(props) {
 }
 
 function Player({
-  src, kind, streamId, startAt, subtitles = EMPTY_TRACKS, pickedSubtitle, title, accent, onProgress, onEnded,
+  src, kind, streamId, startAt, subtitles = EMPTY_TRACKS, pickedSubtitle, subtitleChoice, title, accent, onProgress, onEnded,
   onClose, onError, onNext, overlay, menus = [], episodePanels, skipMedia,
   host, home,
 }) {
@@ -207,7 +208,7 @@ function Player({
   const [panel, setPanel] = useState(null);
   const pictureInPicture = usePictureInPicture(videoRef, host, home);
   const { tracks, selected, selectTrack, toggleSubtitles, caption } = useSubtitles(
-    videoRef, streamId, subtitles, pickedSubtitle, pictureInPicture.native, dash, dashTracks,
+    videoRef, subtitles, pickedSubtitle, pictureInPicture.native, dash, dashTracks, subtitleChoice,
   );
   const picture = usePictureBox(videoRef);
   const { tmdbId, mediaType, season, episode, malId, animeEpisode, creditsWatched = true } = skipMedia || {};
