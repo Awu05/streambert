@@ -28,10 +28,18 @@ export function withFinishedProgress(watched, progress, previous = null) {
   return out;
 }
 // At or below this percentage an entry was only opened, not really started.
-// Progress is saved as a whole percentage (rounded down), so 0 means it never
-// reached 1%: about 15 s of a 24-minute episode. A short watch (under a
-// minute is 2-4%) still counts and shows in Continue Watching.
+// See playedPercent for when a watch gets past it.
 const STARTED_PERCENT = 0;
+
+// Watching this long counts as started, however long the title is.
+const STARTED_SECONDS = 60;
+
+// The whole percentage (rounded down) to save as progress. 1% of a long movie
+// can be almost two minutes, so from STARTED_SECONDS on it is at least 1.
+export function playedPercent(currentTime, duration) {
+  const percent = Math.min(100, Math.floor((currentTime / duration) * 100));
+  return currentTime >= STARTED_SECONDS ? Math.max(1, percent) : percent;
+}
 
 // The key a title is removed from Continue Watching under: the whole movie
 // or show, not one episode.

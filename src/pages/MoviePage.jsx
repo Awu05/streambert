@@ -51,6 +51,7 @@ import {
 } from "../components/Icons";
 import DownloadModal from "../components/DownloadModal";
 import { isKidsProfile } from "../utils/profile";
+import { playedPercent } from "../utils/continueWatching";
 import TrailerModal from "../components/TrailerModal";
 import BlockedStatsModal from "../components/BlockedStatsModal";
 import { useBlockedStats } from "../utils/useBlockedStats";
@@ -732,8 +733,7 @@ export default function MoviePage({
             } else {
               lastKnownTimeRef.current = ct;
             }
-            const p = Math.floor((ct / result.duration) * 100);
-            saveProgressRef.current(progressKey, Math.min(p, 100));
+            saveProgressRef.current(progressKey, playedPercent(ct, result.duration));
             // Also persist actual seconds so DownloadsPage can show resume position
             storage.set("dlTime_" + progressKey, Math.floor(ct));
 
