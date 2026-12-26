@@ -81,7 +81,7 @@ import {
 } from "../utils/ageRating";
 import CastModal from "../components/CastModal";
 import CatchUpPrompt from "../components/CatchUpPrompt";
-import { isEarlierEpisode, nextEpisodeToWatch } from "../utils/continueWatching";
+import { isEarlierEpisode, nextEpisodeToWatch, playedPercent } from "../utils/continueWatching";
 import { episodePanels } from "../web/episodeMenu";
 import { CastStrip, DetailsPanel, MoreLikeThis } from "../components/DetailSections";
 import { useCredits } from "../utils/useCredits";
@@ -1533,8 +1533,7 @@ export default function TVPage({
             } else {
               lastKnownTimeRef.current = ct;
             }
-            const p = Math.floor((ct / result.duration) * 100);
-            saveProgressRef.current(currentProgressKey, Math.min(p, 100));
+            saveProgressRef.current(currentProgressKey, playedPercent(ct, result.duration));
             // Also persist actual seconds so DownloadsPage can show resume position
             storage.set("dlTime_" + currentProgressKey, Math.floor(ct));
 

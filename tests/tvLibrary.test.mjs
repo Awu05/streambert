@@ -555,3 +555,21 @@ test("withRemovedPlaceholders keeps a removed card in its place until it is back
   // Restored (or played again): the real card, no placeholder
   assert.deepEqual(withRemovedPlaceholders([a, b, c], [b]).map((i) => [i.id, !!i.removed]), [[1, false], [2, false], [3, false]]);
 });
+
+test("a minute into a long movie counts as started, a brief open doesn't", (t) => {
+  mockDevice(t);
+  const rowAfter = (currentTime, duration) => {
+    const progress = {};
+    recordProgress({ currentTime, duration }, {
+      progressKey: "movie_1", saveProgress: (key, pct) => { progress[key] = pct; },
+      watchedThreshold: 20, alreadyMarked: { current: false },
+    });
+    return getContinueWatching([{ id: 1, media_type: "movie" }], progress, {}).map((item) => item._pk);
+  };
+  const threeHours = 3 * 3600;
+  assert.deepEqual(rowAfter(90, threeHours), ["movie_1"]);
+  assert.deepEqual(rowAfter(60, threeHours), ["movie_1"]);
+  assert.deepEqual(rowAfter(59, threeHours), []);
+  // Short videos still count from 1%, before a full minute
+  assert.deepEqual(rowAfter(15, 24 * 60), ["movie_1"]);
+});
