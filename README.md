@@ -129,6 +129,9 @@ Set these in `.env`, then run `docker compose up -d` again to apply them.
 | --- | --- | --- |
 | `STREAMBERT_PASSWORD` | **Required** | The password you sign in with. Changing it signs every device out. |
 | `STREAMBERT_WEB_PORT` | `8080` | Port on the host for `http://<server>:<port>`. |
+| `STREAMBERT_HTTPS_PORT` | empty (off) | Set `8443` to also serve HTTPS on `https://<server>:8443` (published on the same port). Generates a self-signed certificate saved in `./config` unless custom cert/key paths are set. |
+| `STREAMBERT_TLS_CERT`, `STREAMBERT_TLS_KEY` | empty | Optional PEM certificate and private key paths **inside the container** (e.g. `/config/server.crt`, `/config/server.key` for files placed in `./config`). Set both or neither. |
+| `STREAMBERT_TLS_HOSTS` | empty | Comma-separated extra hostnames or IPs for the self-signed certificate's subject alternative names. |
 | `STREAMBERT_MAX_HIDDEN_PAGES` | `2` | How many streams can be looked up at once; more requests wait their turn. `2` suits a Raspberry Pi; raise it on a bigger server. |
 | `STREAMBERT_LOW_RAM` | `1` | `1` limits memory use. Set `0` if you raise `STREAMBERT_MAX_HIDDEN_PAGES` above `2`. |
 | `STREAMBERT_RESET_MAIN_PIN` | `0` | Set to `1` for one start to remove a forgotten main-profile PIN, then remove it again. |
@@ -154,7 +157,16 @@ docker run -d --name streambert --restart unless-stopped \
   ghcr.io/awu05/streambert:latest
 ```
 `--shm-size=1g` is required: the server runs Chromium, which needs more shared memory than Docker's default.
+
 </details>
+
+### Play while driving (Tesla and browsers without `<video>`)
+
+Options → **Play while driving** plays web streams and downloads through the canvas player (ffmpeg on the server transcodes to H.264/AAC MP4; the browser decodes with WebCodecs). It is off by default and only meant for passengers while driving.
+
+- **Needs HTTPS or `localhost`.** Browsers only expose WebCodecs (`VideoDecoder`) in secure contexts. Opening `http://<server-ip>:8080` from a PC browser or Tesla browser is **not** a secure context, so Play while driving cannot start — normal playback still works. `http://localhost:8080` works only on the server machine itself.
+- **Turn on built-in HTTPS** for LAN access from other devices or a Tesla: set `STREAMBERT_HTTPS_PORT=8443` in `.env`, then `docker compose up -d`. Open `https://<server-ip>:8443` and accept the self-signed certificate warning once (or configure `STREAMBERT_TLS_CERT`/`STREAMBERT_TLS_KEY`, or put any HTTPS reverse proxy such as Tailscale Serve, Caddy, or Cloudflare Tunnel in front and use its `https://` URL).
+- **Desktop/server installs outside Docker** need `ffmpeg` installed and on `PATH` for Play while driving (the Docker image includes it).
 
 Profiles, playback on phones and TVs, Raspberry Pi notes and building the image yourself are covered in the [Docker guide](docker/README.md).
 

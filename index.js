@@ -632,6 +632,9 @@ async function startServerMode() {
   sessionsConfigured = true;
   await serverMode.runtime.start(serverMode.registry);
   console.log(`Streambert server listening on http://${serverConfig.host}:${serverConfig.port}`);
+  if (serverConfig.httpsPort) {
+    console.log(`Streambert HTTPS server listening on https://${serverConfig.host}:${serverConfig.httpsPort}`);
+  }
 }
 
 function createWindow() {

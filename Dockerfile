@@ -85,7 +85,7 @@ COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/streambert-entrypoint
 RUN sed -i 's/\r$//' /usr/local/bin/streambert-entrypoint \
  && ! ldd /opt/streambert/streambert | grep "not found"
 
-EXPOSE 8080
+EXPOSE 8080 8443
 VOLUME /config
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s CMD curl -fsS -o /dev/null "http://127.0.0.1:${STREAMBERT_PORT}/login" || exit 1
 # tini reaps Chromium's child processes and forwards stop signals, so the image

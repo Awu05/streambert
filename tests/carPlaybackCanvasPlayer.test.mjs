@@ -336,3 +336,30 @@ test("toggling car mode keeps pause state in both directions", async () => {
     window.HTMLMediaElement.prototype.play = playSpy;
   }
 });
+
+test("plain HTTP without WebCodecs explains HTTPS/localhost instead of blaming the browser", async () => {
+  installFakes();
+  const savedSecure = Object.getOwnPropertyDescriptor(globalThis, "isSecureContext");
+  const savedDecoder = globalThis.VideoDecoder;
+  try {
+    globalThis.VideoDecoder = undefined;
+    Object.defineProperty(globalThis, "isSecureContext", { configurable: true, value: false });
+    const first = renderPlayer({ carSrc: carSource });
+    fireEvent.click(screen.getByRole("button", { name: "Options" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Play while driving/ }));
+    await screen.findByText(/only allow Play while driving over HTTPS or localhost/);
+    assert.equal(FakeVideoDecoder.instances.length, 0);
+    first.unmount();
+    saveCarPlayback(false);
+
+    Object.defineProperty(globalThis, "isSecureContext", { configurable: true, value: true });
+    renderPlayer({ carSrc: carSource });
+    fireEvent.click(screen.getByRole("button", { name: "Options" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Play while driving/ }));
+    await screen.findByText(/needs a browser with WebCodecs/);
+  } finally {
+    globalThis.VideoDecoder = savedDecoder;
+    if (savedSecure) Object.defineProperty(globalThis, "isSecureContext", savedSecure);
+    else delete globalThis.isSecureContext;
+  }
+});

@@ -555,7 +555,9 @@ function Player({
     import("../web/carPlayer").then(({ CarPlayer, carPlayerAvailable }) => {
       if (cancelled) return;
       if (!carPlayerAvailable()) {
-        reportCarError(callbacks.current.t("player.carPlaybackUnsupported"));
+        reportCarError(callbacks.current.t(
+          globalThis.isSecureContext === false ? "player.carPlaybackInsecure" : "player.carPlaybackUnsupported"
+        ));
         return;
       }
       player = new CarPlayer({

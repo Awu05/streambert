@@ -18,6 +18,7 @@ const FETCH_AUDIO_LOW = 120;
 const FETCH_THROTTLE_MAX_MS = 8000;
 const FIT_INTERVAL_MS = 500;
 const TIME_EVENT_MS = 200;
+const START_TIMEOUT_MS = 20000;
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -46,12 +47,13 @@ function audioDescription(mp4, track) {
 }
 
 export class CarPlayer {
-  constructor({ canvas, hooks = {}, fetchThrottleMaxMs = FETCH_THROTTLE_MAX_MS }) {
+  constructor({ canvas, hooks = {}, fetchThrottleMaxMs = FETCH_THROTTLE_MAX_MS, startTimeoutMs = START_TIMEOUT_MS }) {
     this.canvas = canvas;
     this.canvas.style && (this.canvas.style.visibility = "visible");
     this.ctx = canvas.getContext("2d", { alpha: false });
     this.hooks = hooks;
     this.fetchThrottleMaxMs = fetchThrottleMaxMs;
+    this.startTimeoutMs = startTimeoutMs;
     this.generation = 0;
     this.destroyed = false;
     this.audioCtx = null;
@@ -94,10 +96,19 @@ export class CarPlayer {
     this.abort = null;
     this.offset = 0;
     this.raf = 0;
+    this.lastProgress = 0;
+    this.frameDecoded = false;
     this._tick = this._tick.bind(this);
     this._onViewportChange = this._onViewportChange.bind(this);
     this.pumpTimer = setInterval(() => {
-      if (this.destroyed || this.paused) return;
+      if (this.destroyed) return;
+      // A decoded frame counts as started: a hidden tab doesn't draw it.
+      if (!this.pausedPipelineStopped && !this.frameDecoded &&
+        performance.now() - this.lastProgress >= this.startTimeoutMs) {
+        this._fail(new Error("Timed out starting in-car playback"));
+        return;
+      }
+      if (this.paused) return;
       this._pumpBackground();
     }, 250);
     this.pumpTimer.unref?.();
@@ -109,6 +120,8 @@ export class CarPlayer {
     if (this.destroyed) return;
     this._cleanup();
     this.failed = false;
+    this.lastProgress = performance.now();
+    this.frameDecoded = false;
     this.url = url;
     this.base = Math.max(0, Number(start) || 0);
     this.initialResume = !!resumeFromSaved;
@@ -389,6 +402,7 @@ export class CarPlayer {
       try { void response.body?.cancel?.(); } catch {}
       return;
     }
+    this.lastProgress = performance.now();
     if (!response.ok) {
       let detail = `Stream failed (${response.status})`;
       try {
@@ -430,6 +444,7 @@ export class CarPlayer {
         if (done) break;
         if (this.destroyed || signal.aborted || gen !== this.generation) return;
         this.sawMedia = true;
+        this.lastProgress = performance.now();
         this._append(value);
       }
     } catch (error) {
@@ -474,6 +489,7 @@ export class CarPlayer {
           try { frame.close(); } catch {}
           return;
         }
+        this.frameDecoded = true;
         const entry = { frame, ts: frame.timestamp / 1e6 };
         let index = this.frames.length;
         while (index > 0 && this.frames[index - 1].ts > entry.ts) index -= 1;
