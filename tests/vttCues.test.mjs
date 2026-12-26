@@ -36,3 +36,12 @@ test("activeCueText joins cues active at the time and ignores gaps", () => {
   assert.equal(activeCueText(cues, 61), "First line\nSecond <line>");
   assert.equal(activeCueText([], 1), "");
 });
+
+test("WebVTT markup is stripped while escaped entities stay literal text without throwing", () => {
+  const text = "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n<i>Hi</i> <script>bad()</script> &lt;line&gt; &lt;script&gt;ok&lt;/script&gt; &#60; &#x3E; &#99999999;\n";
+  const cues = parseVttCues(text);
+  assert.equal(cues.length, 1);
+  assert.equal(cues[0].text, "Hi bad() <line> <script>ok</script> < >");
+  // Rendered via React text children (<span>{text}</span>), so any literal angle
+  // brackets are escaped by React rather than parsed as HTML.
+});

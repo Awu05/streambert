@@ -8,6 +8,9 @@ const DEFAULT_HEIGHT = 720;
 const MIN_HEIGHT = 360;
 const MAX_HEIGHT = 1080;
 const DURATION_TIMEOUT_MS = 15000;
+// Must stay well below streamProxy's 20 s upstream socket inactivity timeout.
+const STALL_TIMEOUT_MS = 10000;
+const KILL_GRACE_MS = 2000;
 const MAX_PENDING_OUTPUT = 4 * 1024 * 1024;
 
 function carStart(value) {
@@ -23,7 +26,8 @@ function carHeight(value) {
 
 // H.264 + AAC in fragmented MP4, so the browser can demux and decode frames
 // itself instead of handing them to a <video> (which Tesla limits to audio
-// while the car is out of Park).
+// while the car is out of Park). libx264 picks a level matching the output's
+// resolution and frame rate.
 function carFfmpegArgs({ input, start = 0, height = DEFAULT_HEIGHT, hls = false }) {
   const args = ["-nostdin", "-hide_banner", "-rw_timeout", "20000000"];
   if (hls) {
@@ -38,7 +42,7 @@ function carFfmpegArgs({ input, start = 0, height = DEFAULT_HEIGHT, hls = false 
     "-map", "0:v:0", "-map", "0:a:0?",
     "-vf", `scale=-2:'min(${height},ih)',format=yuv420p`,
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-    "-profile:v", "high", "-level", "4.1", "-g", "60", "-keyint_min", "30",
+    "-profile:v", "high", "-g", "60", "-keyint_min", "30",
     "-c:a", "aac", "-ac", "2", "-b:a", "160k", "-ar", "48000",
     "-avoid_negative_ts", "make_zero",
     "-max_muxing_queue_size", "1024",
@@ -57,8 +61,11 @@ function parseFfmpegDuration(text) {
 }
 
 // Runs ffmpeg for one in-car stream and answers with progressive fragmented MP4.
+// Concurrency slots belong to live child processes: they are released on the
+// child's 'close' event, not when an HTTP response closes.
 function createFfmpegResponder({
   spawnProcess = spawn, ffmpegPath = "ffmpeg", activeLimit = MAX_CAR_STREAMS,
+  startupTimeoutMs = DURATION_TIMEOUT_MS, stallTimeoutMs = STALL_TIMEOUT_MS, killGraceMs = KILL_GRACE_MS,
 } = {}) {
   const active = new Set();
 
@@ -76,9 +83,12 @@ function createFfmpegResponder({
       return;
     }
 
-    const token = {};
-    active.add(token);
-    let finished = false;
+    const slot = {};
+    active.add(slot);
+    let slotReleased = false;
+    let clientGone = false;
+    let stopped = false;
+    let killing = false;
     let headersSent = false;
     let responseEnded = false;
     let duration = 0;
@@ -89,52 +99,63 @@ function createFfmpegResponder({
     let stderrProbe = "";
     let sawOutput = false;
     let stdoutEnded = false;
+    let startupTimer = null;
     let outputTimer = null;
-    const timer = setTimeout(() => {
-      if (durationKnown) return;
-      if (!sawOutput) {
-        stop("Timed out waiting for the stream");
-        return;
-      }
-      durationKnown = true;
-      sendHeaders();
-    }, DURATION_TIMEOUT_MS);
-    timer.unref?.();
+    let stallTimer = null;
+    let killTimer = null;
+    let errorSlotTimer = null;
 
-    function finish() {
-      if (finished) return;
-      finished = true;
-      active.delete(token);
-      clearTimeout(timer);
-      clearTimeout(outputTimer);
-      res.off("drain", onDrain);
+    function clearTimer(timer) {
+      if (timer) clearTimeout(timer);
+      return null;
+    }
+
+    function releaseSlot() {
+      if (slotReleased) return;
+      slotReleased = true;
+      active.delete(slot);
+      clearTimer(killTimer);
+      clearTimer(errorSlotTimer);
     }
 
     function kill() {
-      if (finished) return;
+      if (killing || slotReleased) return;
+      killing = true;
       try { child.kill("SIGTERM"); } catch {}
-      const hard = setTimeout(() => {
+      killTimer = setTimeout(() => {
+        if (slotReleased) return;
         try { child.kill("SIGKILL"); } catch {}
-      }, 2000);
-      hard.unref?.();
+      }, killGraceMs);
+      killTimer.unref?.();
+    }
+
+    function endResponse() {
+      if (responseEnded || clientGone || res.destroyed || res.writableEnded) return;
+      responseEnded = true;
+      res.end();
     }
 
     function stop(message) {
+      if (stopped) return;
+      stopped = true;
+      startupTimer = clearTimer(startupTimer);
+      outputTimer = clearTimer(outputTimer);
+      stallTimer = clearTimer(stallTimer);
+      res.off("drain", onDrain);
       kill();
       if (headersSent) {
-        if (!responseEnded) {
-          responseEnded = true;
-          res.end();
-        }
-      } else if (!res.destroyed) {
+        endResponse();
+      } else if (!clientGone && !responseEnded && !res.destroyed && !res.writableEnded) {
+        responseEnded = true;
         json(res, 502, { error: "Could not start in-car playback", detail: message });
       }
-      finish();
     }
 
     function sendHeaders() {
-      if (headersSent || finished || res.destroyed) return;
+      if (headersSent || stopped || clientGone || res.destroyed || res.writableEnded) return;
       headersSent = true;
+      startupTimer = clearTimer(startupTimer);
+      outputTimer = clearTimer(outputTimer);
       res.writeHead(200, {
         "Content-Type": "video/mp4",
         "Cache-Control": "no-store",
@@ -144,32 +165,48 @@ function createFfmpegResponder({
         "X-Accel-Buffering": "no",
       });
       res.flushHeaders?.();
-      if (pending.length) {
-        const chunks = pending;
-        pending = [];
-        pendingBytes = 0;
-        for (const chunk of chunks) if (!responseEnded) res.write(chunk);
-      }
-      if (stdoutEnded && !responseEnded) {
-        responseEnded = true;
-        res.end();
+      const chunks = pending;
+      pending = [];
+      pendingBytes = 0;
+      for (const chunk of chunks) writeChunk(chunk);
+      if (stdoutEnded) endResponse();
+    }
+
+    function writeChunk(chunk) {
+      if (stopped || responseEnded || res.destroyed || res.writableEnded) return;
+      if (!res.write(chunk)) {
+        child.stdout?.pause?.();
+        if (!stallTimer) {
+          stallTimer = setTimeout(() => {
+            if (!responseEnded && !stdoutEnded) stop("Client stopped reading the in-car stream");
+          }, stallTimeoutMs);
+          stallTimer.unref?.();
+        }
       }
     }
 
     function onDrain() {
-      if (!stdoutEnded && child.stdout) child.stdout.resume();
+      stallTimer = clearTimer(stallTimer);
+      if (!stopped && !stdoutEnded) child.stdout?.resume?.();
+    }
+
+    function onResponseClose() {
+      clientGone = true;
+      startupTimer = clearTimer(startupTimer);
+      outputTimer = clearTimer(outputTimer);
+      stallTimer = clearTimer(stallTimer);
+      res.off("drain", onDrain);
+      if (!responseEnded) kill();
+      else endResponse();
     }
 
     res.on("drain", onDrain);
-    res.on("close", () => {
-      if (!responseEnded) {
-        kill();
-        finish();
-      }
-    });
+    res.on("close", onResponseClose);
+    child.stdout?.on("error", () => {});
+    child.stderr?.on("error", () => {});
 
     child.stdout?.on("data", (chunk) => {
-      if (finished) return;
+      if (stopped || responseEnded || res.destroyed || res.writableEnded) return;
       sawOutput = true;
       if (!headersSent) {
         pending.push(chunk);
@@ -183,7 +220,7 @@ function createFfmpegResponder({
           // Normally ffmpeg prints the input Duration before writing video;
           // if the pipe delivers output first, give it a moment to arrive.
           outputTimer = setTimeout(() => {
-            if (durationKnown || finished) return;
+            if (durationKnown || stopped) return;
             durationKnown = true;
             sendHeaders();
           }, 100);
@@ -191,14 +228,13 @@ function createFfmpegResponder({
         }
         return;
       }
-      if (!res.write(chunk)) child.stdout.pause();
+      writeChunk(chunk);
     });
+
     child.stdout?.on("end", () => {
       stdoutEnded = true;
-      if (headersSent && !responseEnded) {
-        responseEnded = true;
-        res.end();
-      }
+      stallTimer = clearTimer(stallTimer);
+      if (headersSent) endResponse();
     });
 
     child.stderr?.on("data", (chunk) => {
@@ -206,38 +242,68 @@ function createFfmpegResponder({
       stderrTail = (stderrTail + text).slice(-2000);
       if (durationKnown) return;
       stderrProbe = (stderrProbe + text).slice(-4000);
-      const match = /Duration:\s*(?:(\d+):(\d+):([\d.]+)|N\/A)/.exec(stderrProbe);
-      if (!match) return;
-      duration = match[1] === undefined ? 0 : parseFfmpegDuration(match[0]) || 0;
+      const parsed = parseFfmpegDuration(stderrProbe);
+      if (parsed === null) return;
+      duration = parsed;
       durationKnown = true;
       sendHeaders();
     });
 
     child.on("error", (error) => {
       stop(error?.code === "ENOENT" ? "ffmpeg is not installed on the server" : error.message);
+      // Node emits 'close' after 'error', but release eventually even if a
+      // broken child wrapper never does.
+      errorSlotTimer = setTimeout(releaseSlot, killGraceMs + 1000);
+      errorSlotTimer.unref?.();
     });
+
     child.on("close", (code) => {
-      if (finished) return;
+      releaseSlot();
+      startupTimer = clearTimer(startupTimer);
+      outputTimer = clearTimer(outputTimer);
+      stallTimer = clearTimer(stallTimer);
+      res.off("drain", onDrain);
+      if (stopped) return;
       if (!headersSent) {
-        if (sawOutput) sendHeaders();
-        else {
-          if (code !== 0) console.error("In-car stream failed:", stderrTail.trim().split(/\r?\n/).slice(-3).join(" "));
-          finish();
-          if (!res.destroyed) {
-            json(res, 502, {
-              error: "Could not start in-car playback",
-              detail: code === 0 ? "The stream ended without video" : `ffmpeg exited with code ${code}`,
-            });
-          }
+        if (clientGone || res.destroyed || res.writableEnded || responseEnded) {
+          stopped = true;
           return;
         }
+        if (sawOutput) {
+          sendHeaders();
+          stopped = true;
+          endResponse();
+          return;
+        }
+        stopped = true;
+        if (code !== 0 && stderrTail.trim()) {
+          console.error("In-car stream failed:", stderrTail.trim().split(/\r?\n/).slice(-3).join(" "));
+        }
+        if (!responseEnded && !res.destroyed && !res.writableEnded) {
+          responseEnded = true;
+          json(res, 502, {
+            error: "Could not start in-car playback",
+            detail: code === 0 ? "The stream ended without video" : `ffmpeg exited with code ${code}`,
+          });
+        }
+        return;
       }
-      if (!responseEnded) {
-        responseEnded = true;
-        res.end();
-      }
-      finish();
+      stopped = true;
+      endResponse();
     });
+
+    startupTimer = setTimeout(() => {
+      if (durationKnown || stopped) return;
+      if (!sawOutput) {
+        stop("Timed out waiting for the stream");
+        return;
+      }
+      durationKnown = true;
+      sendHeaders();
+    }, startupTimeoutMs);
+    startupTimer.unref?.();
+
+    if (res.destroyed || req.destroyed) onResponseClose();
   };
 }
 

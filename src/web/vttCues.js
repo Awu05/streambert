@@ -6,9 +6,34 @@ function parseTimestamp(value) {
   return Number(match[1] || 0) * 3600 + Number(match[2]) * 60 + Number(match[3]) + Number(match[4]) / 1000;
 }
 
+// Remove markup characters in the raw VTT line only: escaped entities like
+// &lt;line&gt; are literal cue text and must survive to be rendered as text.
+function stripVttMarkup(value) {
+  let out = "";
+  let inTag = false;
+  for (const ch of value) {
+    if (ch === "<") {
+      inTag = true;
+      continue;
+    }
+    if (inTag && ch === ">") {
+      inTag = false;
+      continue;
+    }
+    if (!inTag) out += ch;
+  }
+  return out;
+}
+
+function fromCodePoint(value) {
+  const point = Number(value);
+  return Number.isInteger(point) && point >= 0 && point <= 0x10ffff ? String.fromCodePoint(point) : "";
+}
+
 function decodeCueText(value) {
-  return value
-    .replace(/<[^>]*>/g, "")
+  return stripVttMarkup(value)
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => fromCodePoint(Number.parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, num) => fromCodePoint(num))
     .replace(/&nbsp;/g, " ")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")

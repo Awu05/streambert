@@ -7,7 +7,7 @@ import { PassThrough } from "node:stream";
 import { once } from "node:events";
 
 const require = createRequire(import.meta.url);
-const { createCarHandler, carFfmpegArgs, carHeight, carStart, parseFfmpegDuration } = require("../src/server/carRoutes");
+const { createCarHandler, createFfmpegResponder, carFfmpegArgs, carHeight, carStart, parseFfmpegDuration } = require("../src/server/carRoutes");
 const { createStreamRegistry, signedCarPath } = require("../src/server/streams");
 const { createAuth } = require("../src/server/auth");
 
@@ -26,7 +26,9 @@ class FakeChild extends EventEmitter {
 }
 
 const servers = [];
+const looseChildren = [];
 afterEach(async () => {
+  for (const child of looseChildren.splice(0)) child.emit("close", 1);
   for (const server of servers.splice(0)) {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
@@ -85,6 +87,7 @@ test("car stream clamps start and height and builds the transcode command", () =
   assert.deepEqual(args.slice(0, 8), ["-nostdin", "-hide_banner", "-rw_timeout", "20000000", "-ss", "12.500", "-i", "http://127.0.0.1/s/test/index.m3u8?exp=1&sig=x"]);
   assert.ok(args.includes("frag_keyframe+empty_moov+default_base_moof"));
   assert.ok(args.join(" ").includes("scale=-2:'min(480,ih)',format=yuv420p"));
+  assert.ok(!args.includes("-level"), "does not force an H.264 level onto high-fps streams");
   assert.deepEqual(args.slice(-3), ["-f", "mp4", "pipe:1"]);
 });
 
@@ -155,7 +158,7 @@ test("car stream sends a JSON error when ffmpeg exits before producing output", 
   assert.match(body.detail, /ffmpeg exited with code 1/);
 });
 
-test("car stream kills ffmpeg on disconnect and enforces the active limit", async () => {
+test("car stream kills ffmpeg on disconnect and holds the slot until the child closes", async () => {
   const { origin, path, children } = await startCarServer({ activeLimit: 1 });
   const controller = new AbortController();
   const first = fetch(origin + path, { signal: controller.signal }).catch(() => {});
@@ -167,7 +170,12 @@ test("car stream kills ffmpeg on disconnect and enforces the active limit", asyn
   await first;
   await waitFor(() => children[0].killed);
   assert.deepEqual(children[0].killSignals, ["SIGTERM"]);
-  // The slot is released after the aborted stream closes.
+  // Child has not emitted close yet: it is still occupying the slot.
+  const stillLimited = await fetch(origin + path);
+  assert.equal(stillLimited.status, 503);
+  await stillLimited.arrayBuffer();
+
+  children[0].emit("close", 1, "SIGTERM");
   const second = fetch(origin + path);
   await waitFor(() => children.length === 2);
   children[1].stderr.write("  Duration: N/A\n");
@@ -176,4 +184,105 @@ test("car stream kills ffmpeg on disconnect and enforces the active limit", asyn
   const response = await second;
   assert.equal(response.status, 200);
   await response.arrayBuffer();
+});
+
+function fakePair(writeResult = true) {
+  const req = new EventEmitter();
+  req.destroyed = false;
+  const res = new EventEmitter();
+  Object.assign(res, {
+    statusCode: null, headers: {}, chunks: [], writableEnded: false, destroyed: false, writeResult,
+    writeHead(status, headers = {}) {
+      this.statusCode = status; this.headers = headers; this.headersSent = true; return this;
+    },
+    flushHeaders() {},
+    write(chunk) { this.chunks.push(Buffer.from(chunk)); return this.writeResult; },
+    end(body) {
+      if (body) this.chunks.push(Buffer.from(body));
+      this.writableEnded = true;
+      this.emit("close");
+      return this;
+    },
+  });
+  return { req, res };
+}
+
+function makeResponder(options = {}) {
+  const children = [];
+  const responder = createFfmpegResponder({
+    spawnProcess: () => { const child = new FakeChild(); children.push(child); looseChildren.push(child); return child; },
+    ...options,
+  });
+  return { responder, children };
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("slot is held after client disconnect until child close, and SIGKILL escalation runs", async () => {
+  const { responder, children } = makeResponder({ activeLimit: 1, killGraceMs: 20 });
+  const a = fakePair();
+  responder(a.req, a.res, { input: "http://127.0.0.1/a.mp4" });
+  assert.equal(children.length, 1);
+  // Client disconnects; child does not exit on SIGTERM.
+  a.res.destroyed = true;
+  a.res.emit("close");
+  assert.deepEqual(children[0].killSignals, ["SIGTERM"]);
+  const b = fakePair();
+  responder(b.req, b.res, { input: "http://127.0.0.1/b.mp4" });
+  assert.equal(b.res.statusCode, 503);
+  assert.equal(children.length, 1);
+  await sleep(50);
+  assert.ok(children[0].killSignals.includes("SIGKILL"), "SIGKILL sent after grace period");
+  children[0].emit("close", 1, "SIGKILL");
+
+  const c = fakePair();
+  responder(c.req, c.res, { input: "http://127.0.0.1/c.mp4" });
+  assert.equal(children.length, 2);
+});
+
+test("post-header stalled consumer is stopped quickly, while drain resumes cleanly", async () => {
+  const { responder, children } = makeResponder({ stallTimeoutMs: 25 });
+  const stalled = fakePair(false); // res.write returns false -> backpressure
+  responder(stalled.req, stalled.res, { input: "http://127.0.0.1/a.mp4" });
+  children[0].stderr.write("  Duration: 00:00:10.00\n");
+  assert.equal(stalled.res.headersSent, true);
+  children[0].stdout.write(Buffer.from("chunk1"));
+  await sleep(65);
+  assert.equal(stalled.res.writableEnded, true, "stalled response ended");
+  assert.ok(children[0].killed, "ffmpeg killed on stalled consumer");
+  children[0].emit("close", 1);
+
+  const healthy = fakePair(false);
+  responder(healthy.req, healthy.res, { input: "http://127.0.0.1/b.mp4" });
+  children[1].stderr.write("  Duration: 00:00:10.00\n");
+  children[1].stdout.write(Buffer.from("chunk1"));
+  healthy.res.emit("drain");
+  await sleep(60);
+  assert.equal(healthy.res.writableEnded, false, "not killed when client keeps draining");
+  assert.equal(children[1].killed, false);
+  children[1].stdout.end();
+  children[1].emit("close", 0);
+});
+
+test("startup timeout and stdio stream errors are handled without crashing or writing twice", async () => {
+  const { responder, children } = makeResponder({ startupTimeoutMs: 25 });
+  const pair = fakePair();
+  responder(pair.req, pair.res, { input: "http://127.0.0.1/a.mp4" });
+  children[0].stdout.emit("error", new Error("pipe error"));
+  children[0].stderr.emit("error", new Error("stderr error"));
+  await sleep(60);
+  assert.equal(pair.res.statusCode, 502);
+  assert.equal(pair.res.writableEnded, true);
+  assert.ok(children[0].killed);
+  children[0].emit("close", -15);
+
+  // Spawn error ENOENT produces a 502 and releases the slot on close.
+  const { responder: spawnErrorResponder, children: errChildren } = makeResponder();
+  const errPair = fakePair();
+  spawnErrorResponder(errPair.req, errPair.res, { input: "http://127.0.0.1/e.mp4" });
+  const spawnError = new Error("not found"); spawnError.code = "ENOENT";
+  errChildren[0].emit("error", spawnError);
+  assert.equal(errPair.res.statusCode, 502);
+  assert.equal(errPair.res.writableEnded, true);
+  errChildren[0].emit("close", -4058);
 });

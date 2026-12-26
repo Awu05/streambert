@@ -148,12 +148,28 @@ function createFileHandler({
         return true;
       }
       recentlyPlayed.set(file, now() + 90000);
-      respondCar(req, res, {
-        input: file,
-        start: carStart(url.searchParams.get("start")),
-        height: carHeight(url.searchParams.get("height")),
-        hls: false,
-      });
+      serving.set(file, (serving.get(file) ?? 0) + 1);
+      let servingReleased = false;
+      const releaseServing = () => {
+        if (servingReleased) return;
+        servingReleased = true;
+        const count = (serving.get(file) ?? 1) - 1;
+        if (count > 0) serving.set(file, count);
+        else serving.delete(file);
+      };
+      res.once("close", releaseServing);
+      try {
+        respondCar(req, res, {
+          input: file,
+          start: carStart(url.searchParams.get("start")),
+          height: carHeight(url.searchParams.get("height")),
+          hls: false,
+        });
+      } catch (error) {
+        res.off("close", releaseServing);
+        releaseServing();
+        throw error;
+      }
       return true;
     }
 
