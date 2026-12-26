@@ -77,6 +77,7 @@ async function proxyStream(target, req, res, {
   getHeaders,
   agents,
   playlist = false,
+  editPlaylist = (text) => text,
   manifest,
 }) {
   const controller = new AbortController();
@@ -129,7 +130,7 @@ async function proxyStream(target, req, res, {
       if ((status === 200 || status === 206) && isPlaylist && method === "GET") {
         const text = await readPlaylist(upstream);
         const body = text.trimStart().startsWith("#EXTM3U")
-          ? rewritePlaylist(text, url, proxyUrl)
+          ? rewritePlaylist(editPlaylist(text), url, proxyUrl)
           : text;
         res.writeHead(200, {
           ...responseHeaders,

@@ -1,6 +1,7 @@
 const { spawn } = require("node:child_process");
 const { json } = require("./httpServer");
 const { streamLink } = require("./streams");
+const { loadCut } = require("./carPlaylist");
 
 const MAX_CAR_STREAMS = 4;
 const MAX_START_SECONDS = 12 * 3600;
@@ -10,6 +11,7 @@ const MAX_HEIGHT = 1080;
 const DURATION_TIMEOUT_MS = 15000;
 // Must stay well below streamProxy's 20 s upstream socket inactivity timeout.
 const STALL_TIMEOUT_MS = 10000;
+const PLAYLIST_TIMEOUT_MS = 10000;
 const KILL_GRACE_MS = 2000;
 const MAX_PENDING_OUTPUT = 4 * 1024 * 1024;
 
@@ -28,7 +30,9 @@ function carHeight(value) {
 // itself instead of handing them to a <video> (which Tesla limits to audio
 // while the car is out of Park). libx264 picks a level matching the output's
 // resolution and frame rate.
-function carFfmpegArgs({ input, start = 0, height = DEFAULT_HEIGHT, hls = false }) {
+// With `cut` ({ offset }), the input already starts `offset` seconds in, and the
+// rest up to `start` is decoded and dropped: ffmpeg can't seek in fMP4 segments.
+function carFfmpegArgs({ input, start = 0, height = DEFAULT_HEIGHT, hls = false, cut = null }) {
   const args = ["-nostdin", "-hide_banner", "-rw_timeout", "20000000"];
   if (hls) {
     args.push(
@@ -36,9 +40,10 @@ function carFfmpegArgs({ input, start = 0, height = DEFAULT_HEIGHT, hls = false 
       "-allowed_extensions", "ALL",
     );
   }
-  if (start > 0) args.push("-ss", start.toFixed(3));
+  if (start > 0 && !cut) args.push("-ss", start.toFixed(3));
+  args.push("-i", input);
+  if (cut && start > cut.offset) args.push("-ss", (start - cut.offset).toFixed(3));
   args.push(
-    "-i", input,
     "-map", "0:v:0", "-map", "0:a:0?",
     "-vf", `scale=-2:'min(${height},ih)',format=yuv420p`,
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
@@ -70,12 +75,12 @@ function createFfmpegResponder({
 } = {}) {
   const active = new Set();
 
-  return function respondFfmpeg(req, res, { input, start = 0, height = DEFAULT_HEIGHT, hls = false }) {
+  return function respondFfmpeg(req, res, { input, start = 0, height = DEFAULT_HEIGHT, hls = false, cut = null }) {
     if (active.size >= activeLimit) {
       json(res, 503, { error: "Too many in-car streams are playing. Try again shortly." });
       return;
     }
-    const args = carFfmpegArgs({ input, start, height, hls });
+    const args = carFfmpegArgs({ input, start, height, hls, cut });
     let child;
     try {
       child = spawnProcess(ffmpegPath, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
@@ -245,7 +250,8 @@ function createFfmpegResponder({
       stderrProbe = (stderrProbe + text).slice(-4000);
       const parsed = parseFfmpegDuration(stderrProbe);
       if (parsed === null) return;
-      duration = parsed;
+      // ffmpeg only sees what is left of a cut stream
+      duration = cut?.total || parsed;
       durationKnown = true;
       sendHeaders();
     });
@@ -310,9 +316,28 @@ function createFfmpegResponder({
 
 function createCarHandler({
   streams, auth, streamOrigin, responder,
-  spawnProcess = spawn, ffmpegPath = "ffmpeg", activeLimit = MAX_CAR_STREAMS,
+  spawnProcess = spawn, ffmpegPath = "ffmpeg", activeLimit = MAX_CAR_STREAMS, findCut = loadCut,
 }) {
   const respond = responder || createFfmpegResponder({ spawnProcess, ffmpegPath, activeLimit });
+
+  async function respondHls(req, res, { link, start, height }) {
+    const input = `${link}&car=${height}&from=${start}`;
+    const closed = new AbortController();
+    const onClose = () => closed.abort();
+    res.once("close", onClose);
+    let cut = null;
+    let source = link;
+    try {
+      cut = await findCut(input, AbortSignal.any([closed.signal, AbortSignal.timeout(PLAYLIST_TIMEOUT_MS)]));
+      source = input;
+    } catch (error) {
+      if (!closed.signal.aborted) console.error("In-car playlist failed:", error.message);
+    }
+    res.off("close", onClose);
+    if (closed.signal.aborted) return;
+    // Without a cut (a live stream, or this failed), ffmpeg seeks by itself.
+    respond(req, res, { input: source, start, height, hls: true, cut });
+  }
 
   return function handleCar(req, res, { url, signedIn }) {
     const match = /^\/s\/([a-f0-9]{32})\/car\.mp4$/.exec(url.pathname);
@@ -332,12 +357,11 @@ function createCarHandler({
       json(res, 404, { error: "Stream not found" });
       return true;
     }
-    respond(req, res, {
-      input: streamLink(streamOrigin(), entry, auth),
-      start: carStart(url.searchParams.get("start")),
-      height: carHeight(url.searchParams.get("height")),
-      hls: entry.kind === "hls",
-    });
+    const link = streamLink(streamOrigin(), entry, auth);
+    const start = carStart(url.searchParams.get("start"));
+    const height = carHeight(url.searchParams.get("height"));
+    if (entry.kind === "hls") return respondHls(req, res, { link, start, height }).then(() => true);
+    respond(req, res, { input: link, start, height });
     return true;
   };
 }

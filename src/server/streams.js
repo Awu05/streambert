@@ -2,6 +2,7 @@ const { randomUUID } = require("node:crypto");
 const { extname } = require("node:path").posix;
 const { proxyStream } = require("../ipc/streamProxy");
 const { rewriteManifest } = require("./dashManifest");
+const { carPlaylist } = require("./carPlaylist");
 
 const STREAM_TTL_SECONDS = 6 * 3600;
 const MEDIA_EXTENSIONS = new Set([
@@ -147,11 +148,22 @@ function createStreamHandler({ streams, auth, authorizeUrl }) {
       return true;
     }
     res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'");
-    const proxyUrl = (source, extension) => entry.pathFor(source, extension) + (signed ? `?exp=${exp}&sig=${sig}` : "");
+    // In-car playback asks for one quality from one position (see carPlaylist)
+    const car = !dash && url.searchParams.has("car") && {
+      height: Number(url.searchParams.get("car")), from: Number(url.searchParams.get("from")) || 0,
+    };
+    const proxyUrl = (source, extension) => {
+      const query = new URLSearchParams({
+        ...(signed && { exp, sig }),
+        ...(car && extension === ".m3u8" && { car: car.height, from: car.from }),
+      }).toString();
+      return entry.pathFor(source, extension) + (query && `?${query}`);
+    };
     return proxyStream(target, req, res, {
       authorizeUrl,
       proxyUrl,
       playlist: url.pathname.endsWith(".m3u8"),
+      ...(car && { editPlaylist: (text) => carPlaylist(text, car) }),
       ...(manifest && {
         manifest: (body, finalUrl) => {
           const prefix = signed ? `/s/${id}/t/${exp}.${sig}` : signedDashPrefix(entry, auth);

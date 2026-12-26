@@ -230,6 +230,7 @@ function Player({
   const [carPlayback, setCarPlayback] = useState(isCarPlaybackOn);
   const [carCaption, setCarCaption] = useState("");
   const [carError, setCarError] = useState(null);
+  const [carLoading, setCarLoading] = useState(false);
   const [carRetry, setCarRetry] = useState(0);
   const [hint, setHint] = useState("");
   const [panel, setPanel] = useState(null);
@@ -463,6 +464,7 @@ function Player({
     resume.current = start;
     reportedCredits.current = false;
     setCarError(null);
+    setCarLoading(true);
     setStarted(false);
     setPaused(initialPaused);
     setAt(start);
@@ -509,6 +511,7 @@ function Player({
       try { player?.pause?.(); } catch {}
       facade.state.paused = true;
       setPaused(true);
+      setCarLoading(false);
       setCarError({ message, detail });
     }
     const onPauseReport = () => { if (!cancelled && !reportedError) report(); };
@@ -596,6 +599,7 @@ function Player({
             setMuted(true);
             setAutoMuted(true);
           },
+          onLoading: (loading) => { if (!cancelled && !reportedError) setCarLoading(loading); },
           onFrame: () => playbackStats.current?.frameCopied(),
           onEnded: () => {
             if (cancelled || reportedError) return;
@@ -1340,6 +1344,12 @@ function Player({
         ))}
       </video>
       {carPlayback && <canvas ref={canvasRef} className="web-player-mirror" aria-hidden="true" />}
+      {carActive && carLoading && (
+        <div className="web-player-car-loading" role="status">
+          <div className="spinner" />
+          <span>{t("player.carPlaybackLoading")}</span>
+        </div>
+      )}
       {carActive && carError && (
         <div className="web-player-car-error" role="alert">
           <p className="web-player-car-error-message">{carError.message}</p>
@@ -1372,7 +1382,7 @@ function Player({
       {autoMuted && muted && <button className="web-player-unmute" data-mute-toggle onClick={toggleMute}>
         <MutedIcon /><span>Tap to unmute</span>
       </button>}
-      {!started && paused && !panel && !carError && <button className="web-player-bigplay" onClick={togglePlay} aria-label="Play">
+      {!started && paused && !panel && !carError && !(carActive && carLoading) && <button className="web-player-bigplay" onClick={togglePlay} aria-label="Play">
         <PlayIcon />
       </button>}
       <div className="web-player-top" data-visible={visible}>

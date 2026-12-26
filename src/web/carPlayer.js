@@ -18,7 +18,8 @@ const FETCH_AUDIO_LOW = 120;
 const FETCH_THROTTLE_MAX_MS = 8000;
 const FIT_INTERVAL_MS = 500;
 const TIME_EVENT_MS = 200;
-const START_TIMEOUT_MS = 20000;
+// Longer than the server may take to answer: 10 s for playlists, 15 s for ffmpeg.
+const START_TIMEOUT_MS = 30000;
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -139,6 +140,7 @@ export class CarPlayer {
     this.audioOrigin = null;
     this.audioBlocked = false;
     this.ended = false;
+    this.hooks.onLoading?.(true);
     this.fit();
     this._scheduleTick();
     const gen = this.generation;
@@ -225,6 +227,7 @@ export class CarPlayer {
 
   // Stops network decoding and audio while keeping the current canvas picture.
   _stopPipeline({ keepLastFrame = true } = {}) {
+    this.hooks.onLoading?.(false);
     this._cleanup({ keepLastFrame });
     this.audioOrigin = null;
     if (this.audioCtx && this.audioCtx.state === "running") {
@@ -716,6 +719,7 @@ export class CarPlayer {
       try { this.lastFrame.close?.(); } catch {}
     }
     this.lastFrame = frame;
+    if (!this.previewDrawn) this.hooks.onLoading?.(false);
     this.previewDrawn = true;
     this.hooks.onFrame?.();
   }

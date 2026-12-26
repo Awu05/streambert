@@ -132,6 +132,7 @@
     "qualityFixed": "Keep quality fixed",
     "qualityFixedDesc": "Locks new videos to this quality instead of adapting.",
     "carPlayback": "Play while driving",
+    "carPlaybackLoading": "Preparing the video…",
     "carPlaybackHint": "For passengers only. Keeps the picture visible in a moving Tesla.",
     "carPlaybackUnsupported": "Play while driving needs a browser with WebCodecs. Turn it off to play normally.",
     "carPlaybackInsecure": "Browsers only allow Play while driving over HTTPS or localhost. Open Streambert over HTTPS (e.g. https://<server-ip>:8443 with built-in HTTPS enabled) or http://localhost:8080, then turn this on again. Or turn it off below to play normally.",
