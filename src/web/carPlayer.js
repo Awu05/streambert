@@ -18,6 +18,7 @@ const FETCH_AUDIO_LOW = 120;
 const FETCH_THROTTLE_MAX_MS = 8000;
 const FIT_INTERVAL_MS = 500;
 const TIME_EVENT_MS = 200;
+const START_TIMEOUT_MS = 20000;
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -46,12 +47,13 @@ function audioDescription(mp4, track) {
 }
 
 export class CarPlayer {
-  constructor({ canvas, hooks = {}, fetchThrottleMaxMs = FETCH_THROTTLE_MAX_MS }) {
+  constructor({ canvas, hooks = {}, fetchThrottleMaxMs = FETCH_THROTTLE_MAX_MS, startTimeoutMs = START_TIMEOUT_MS }) {
     this.canvas = canvas;
     this.canvas.style && (this.canvas.style.visibility = "visible");
     this.ctx = canvas.getContext("2d", { alpha: false });
     this.hooks = hooks;
     this.fetchThrottleMaxMs = fetchThrottleMaxMs;
+    this.startTimeoutMs = startTimeoutMs;
     this.generation = 0;
     this.destroyed = false;
     this.audioCtx = null;
@@ -94,10 +96,17 @@ export class CarPlayer {
     this.abort = null;
     this.offset = 0;
     this.raf = 0;
+    this.loadStartTime = performance.now();
     this._tick = this._tick.bind(this);
     this._onViewportChange = this._onViewportChange.bind(this);
     this.pumpTimer = setInterval(() => {
-      if (this.destroyed || this.paused) return;
+      if (this.destroyed) return;
+      if (this.url && !this.failed && !this.previewDrawn && this.startTimeoutMs > 0 &&
+        performance.now() - this.loadStartTime >= this.startTimeoutMs) {
+        this._fail(new Error("Timed out starting in-car playback"));
+        return;
+      }
+      if (this.paused) return;
       this._pumpBackground();
     }, 250);
     this.pumpTimer.unref?.();
@@ -109,6 +118,7 @@ export class CarPlayer {
     if (this.destroyed) return;
     this._cleanup();
     this.failed = false;
+    this.loadStartTime = performance.now();
     this.url = url;
     this.base = Math.max(0, Number(start) || 0);
     this.initialResume = !!resumeFromSaved;

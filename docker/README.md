@@ -17,6 +17,8 @@ docker compose up -d     # (or `docker compose up -d --build` to build from sour
 
 Open `http://<server-ip>:8080`, sign in, and enter your TMDB read access token if prompted. For access away from home, use Tailscale or a reverse proxy with HTTPS. Keep port 8080 off the public internet.
 
+For **Play while driving** (canvas/WebCodecs playback in a moving Tesla) from another device on your LAN, plain `http://<server-ip>:8080` won't work because browsers hide WebCodecs on non-HTTPS origins (only `localhost` or HTTPS is a secure context). Enable built-in HTTPS by setting `STREAMBERT_HTTPS_PORT=8443` in `.env` and running `docker compose up -d`, then open `https://<server-ip>:8443` and accept the self-signed certificate warning once (or use an HTTPS reverse proxy).
+
 Docker Compose reads `.env` automatically. It is ignored by git, so the password stays on your machine.
 
 ## Settings
@@ -27,6 +29,9 @@ Set these in `.env`, then run `docker compose up -d` to apply them.
 | --- | --- | --- |
 | `STREAMBERT_PASSWORD` | Required | Shared login password. Changing it signs every device out. |
 | `STREAMBERT_WEB_PORT` | `8080` | Port on the host. |
+| `STREAMBERT_HTTPS_PORT` | empty (off) | Set `8443` to also serve HTTPS on `https://<server>:8443` (same port inside and outside the container). Uses a self-signed certificate saved in `/config` unless `STREAMBERT_TLS_CERT`/`STREAMBERT_TLS_KEY` are set. |
+| `STREAMBERT_TLS_CERT`, `STREAMBERT_TLS_KEY` | empty | Optional PEM certificate and private key paths inside the container (both required together). |
+| `STREAMBERT_TLS_HOSTS` | empty | Extra hostnames or IPs (comma-separated) for the self-signed certificate's SAN list. |
 | `STREAMBERT_MAX_HIDDEN_PAGES` | `2` | Provider pages used at once to find streams. New requests wait when all are in use. Resolved streams play independently of the limit. |
 | `STREAMBERT_LOW_RAM` | `1` | Limits memory use, including at most 3 Chromium renderer processes. Set `0` when `STREAMBERT_MAX_HIDDEN_PAGES` is above 2. |
 | `STREAMBERT_RESET_MAIN_PIN` | `0` | Set to `1` for one startup to clear a forgotten main profile PIN. |

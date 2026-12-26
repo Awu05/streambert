@@ -117,8 +117,15 @@ test("RPC allowlist, browser login, static assets, signed stream children and fi
   ipc.handle("get-app-version", () => "2.7.0");
   ipc.handle("file-exists", () => true);
   const upstream = http.createServer((req, res) => {
-    if (req.url === "/list.m3u8") res.end("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.key\"\nsegment.ts\n");
-    else res.end(req.url === "/segment.ts" ? "segment" : "key");
+    const playlistBody = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.key\"\nsegment.ts\n";
+    if (req.url === "/list.m3u8") {
+      if (req.headers.range) {
+        res.writeHead(206, { "Content-Range": `bytes 0-${playlistBody.length - 1}/${playlistBody.length}` });
+        res.end(playlistBody);
+        return;
+      }
+      res.end(playlistBody);
+    } else res.end(req.url === "/segment.ts" ? "segment" : "key");
   }).listen(0, "127.0.0.1");
   await once(upstream, "listening");
   const base = `http://127.0.0.1:${upstream.address().port}`;
@@ -229,6 +236,12 @@ test("RPC allowlist, browser login, static assets, signed stream children and fi
   const external = streamLink(origin, entry, auth);
   assert.match(new URL(external).pathname, /index\.m3u8$/);
   const list = await (await fetch(external)).text();
+  // ffmpeg asks for playlists with Range: bytes=0-. It must still get a whole rewritten playlist, not a 206 slice.
+  const rangedListRes = await fetch(external, { headers: { Range: "bytes=0-" } });
+  assert.equal(rangedListRes.status, 200);
+  assert.equal(rangedListRes.headers.get("content-range"), null);
+  const rangedList = await rangedListRes.text();
+  assert.equal(rangedList, list, "ranged playlist fetch returns the full rewritten playlist");
   const segment = list.split("\n").find((line) => line.startsWith("/s/"));
   assert.match(segment, /\/p\/1\.ts\?exp=/);
   assert.match(list, /\/p\/0\.key\?exp=/);

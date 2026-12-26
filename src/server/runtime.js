@@ -11,6 +11,7 @@ const { createResolver } = require("./resolver");
 const { createStreamRegistry, createStreamHandler, streamLink } = require("./streams");
 const { createPlayHandler } = require("./playRoutes");
 const { createCarHandler, createFfmpegResponder } = require("./carRoutes");
+const { loadOrCreateTlsOptions } = require("./tlsCert");
 const { createFileHandler } = require("./fileRoutes");
 const { createProfiles, MAIN_ID } = require("./profiles");
 const { createProfileHandler } = require("./profileRoutes");
@@ -34,6 +35,7 @@ function createServerRuntime({ config, userData, root, hub, openPage, bootstrap,
   let auth;
   let timer;
   let server;
+  let httpsServer;
   let handleFile;
   let stopCleanup;
   hub.onClientRemoved(resolver.cancel);
@@ -260,8 +262,11 @@ function createServerRuntime({ config, userData, root, hub, openPage, bootstrap,
         streamOrigin: () => `http://${loopback}:${server.address().port}`,
         responder: carResponder,
       });
+      const httpsOptions = config.httpsPort ? loadOrCreateTlsOptions({
+        userData, certFile: config.tlsCert, keyFile: config.tlsKey, hosts: config.tlsHosts,
+      }) : null;
       server = await startHttpServer({
-        port: config.port, host: config.host,
+        port: config.port, host: config.host, httpsOptions, httpsPort: config.httpsPort,
         staticDir: path.join(root, "dist-web"),
         loginHtmlPath: path.join(root, "src/server/login.html"),
         auth, registry, hub, store, profiles, handleProfiles,
@@ -276,6 +281,7 @@ function createServerRuntime({ config, userData, root, hub, openPage, bootstrap,
           await handleStream(req, res, context) || await handleFile(req, res, context),
         handleApi: handlePlay,
       });
+      httpsServer = server.httpsServer || null;
       stopCleanup = startCleanup({
         getDownloads, deleteDownload: (id) => deleteDownload(id, { automatic: true }), sizeOf, isBusy,
         getSettings: () => ({
@@ -298,6 +304,8 @@ function createServerRuntime({ config, userData, root, hub, openPage, bootstrap,
       hub.close();
       server?.close();
       server?.closeAllConnections();
+      httpsServer?.close();
+      httpsServer?.closeAllConnections?.();
       await store.flush();
     },
   };

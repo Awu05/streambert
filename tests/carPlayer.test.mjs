@@ -524,3 +524,35 @@ test("MP4Box onError reports the message argument, not just the module name", as
   assert.equal(errors.length, 1);
   assert.equal(errors[0].message, "Invalid trun atom");
 });
+
+test("startup watchdog fails a hung start with an error instead of an endless black screen", async () => {
+  let capturedSignal = null;
+  setupGlobals({
+    fetchImpl: (_url, options) => {
+      capturedSignal = options.signal;
+      return new Promise(() => {}); // hangs forever without watchdog
+    },
+  });
+  const errors = [];
+  const player = new CarPlayer({ canvas: canvas(), hooks: { onError: (e) => errors.push(e) }, startTimeoutMs: 50 });
+  players.push(player);
+  await player.load({ url: "/s/test/car.mp4?exp=1&sig=x", start: 0, autoplay: true });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /Timed out starting in-car playback/);
+  assert.equal(player.failed, true);
+  assert.equal(capturedSignal?.aborted, true, "watchdog aborts the hung fetch");
+
+  // A normal load that draws a frame before the timeout never trips it.
+  setupGlobals();
+  const healthyErrors = [];
+  const healthy = new CarPlayer({ canvas: canvas(), hooks: { onError: (e) => healthyErrors.push(e) }, startTimeoutMs: 50 });
+  players.push(healthy);
+  await healthy.load({ url: "/s/test/car.mp4?exp=1&sig=x", start: 0, autoplay: true });
+  await settle();
+  FakeAudioContext.instances.at(-1).currentTime = 0.6;
+  for (let i = 0; i < 10 && !healthy.previewDrawn; i++) runFrame();
+  assert.ok(healthy.previewDrawn);
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.deepEqual(healthyErrors, []);
+});

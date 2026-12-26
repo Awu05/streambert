@@ -14,9 +14,14 @@ services:
       STREAMBERT_MAX_HIDDEN_PAGES: "${STREAMBERT_MAX_HIDDEN_PAGES:-2}"
       STREAMBERT_LOW_RAM: "${STREAMBERT_LOW_RAM:-1}"
       STREAMBERT_RESET_MAIN_PIN: "${STREAMBERT_RESET_MAIN_PIN:-0}"
+      STREAMBERT_HTTPS_PORT: "${STREAMBERT_HTTPS_PORT:-}"
+      STREAMBERT_TLS_CERT: "${STREAMBERT_TLS_CERT:-}"
+      STREAMBERT_TLS_KEY: "${STREAMBERT_TLS_KEY:-}"
+      STREAMBERT_TLS_HOSTS: "${STREAMBERT_TLS_HOSTS:-}"
     volumes:
       - ./config:/config     # server profile, library, watch history, credentials
       - ./downloads:/config/Downloads
     ports:
       - "${STREAMBERT_WEB_PORT:-8080}:8080"
+      - "${STREAMBERT_HTTPS_PORT:-8443}:${STREAMBERT_HTTPS_PORT:-8443}"
     restart: unless-stopped

@@ -13,6 +13,10 @@ const MEDIA_HEADERS = [
   "etag",
 ];
 
+function isPlaylistUrl(value) {
+  try { return /\.m3u8$/i.test(new URL(value).pathname); } catch { return false; }
+}
+
 function rewritePlaylist(text, playlistUrl, proxyUrl) {
   const rewrite = (uri, extension) => proxyUrl(new URL(uri, playlistUrl).href, extension);
   let nextIsPlaylist = false;
@@ -100,7 +104,10 @@ async function proxyStream(target, req, res, {
         Accept: "*/*",
         "Accept-Encoding": "identity",
       };
-      if (!manifest && req.headers.range) headers.Range = req.headers.range;
+      // ffmpeg sends "Range: bytes=0-" even for playlists. Forwarding that can
+      // get a 206 slice, and playlists must always be served whole + rewritten.
+      const playlistTarget = playlist || isPlaylistUrl(url.href);
+      if (!manifest && !playlistTarget && req.headers.range) headers.Range = req.headers.range;
       const method = req.method === "HEAD" ? "HEAD" : "GET";
       const upstream = await openStream(url, headers, agents?.[url.protocol], controller.signal, lookup, method);
       const status = upstream.statusCode || 502;
@@ -117,9 +124,9 @@ async function proxyStream(target, req, res, {
         res.writeHead(200, { ...responseHeaders, "Content-Type": "application/dash+xml" }).end(body);
         return;
       }
-      const isPlaylist = playlist || /\.m3u8$/i.test(url.pathname) ||
+      const isPlaylist = playlistTarget || /\.m3u8$/i.test(url.pathname) ||
         /mpegurl/i.test(upstream.headers["content-type"] || "");
-      if (status === 200 && isPlaylist && method === "GET") {
+      if ((status === 200 || status === 206) && isPlaylist && method === "GET") {
         const text = await readPlaylist(upstream);
         const body = text.trimStart().startsWith("#EXTM3U")
           ? rewritePlaylist(text, url, proxyUrl)
