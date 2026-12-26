@@ -42,7 +42,7 @@ async function startCarServer({ activeLimit = 4 } = {}) {
   const children = [];
   const spawnCalls = [];
   const handler = createCarHandler({
-    streams, auth, streamOrigin: () => "http://127.0.0.1:45678", activeLimit,
+    streams, auth, streamOrigin: () => "http://127.0.0.1:45678", activeLimit, findCut: async () => null,
     spawnProcess: (path, args, options) => {
       spawnCalls.push({ path, args, options });
       const child = new FakeChild();
@@ -296,4 +296,24 @@ test("pre-header output cap stops runaway buffered output before headers", async
   assert.equal(pair.res.writableEnded, true);
   assert.ok(children[0].killed);
   children[0].emit("close", 1);
+});
+
+test("a cut stream is not seeked by ffmpeg and reports the whole duration", async () => {
+  const options = { input: "in", hls: true, start: 100, cut: { offset: 96, total: 180 } };
+  const args = carFfmpegArgs(options);
+  assert.equal(args.filter((arg) => arg === "-ss").length, 1);
+  assert.ok(args.indexOf("-ss") > args.indexOf("-i"));
+  assert.equal(args[args.indexOf("-ss") + 1], "4.000");
+  assert.ok(!carFfmpegArgs({ ...options, start: 96 }).includes("-ss"));
+
+  const child = new FakeChild();
+  looseChildren.push(child);
+  const respond = createFfmpegResponder({ spawnProcess: () => child });
+  const server = http.createServer((req, res) => respond(req, res, options)).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  servers.push(server);
+  child.stderr.write("Duration: 00:01:24.00, start");
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/`);
+  assert.equal(response.headers.get("x-streambert-duration"), "180.000");
+  await response.body.cancel();
 });

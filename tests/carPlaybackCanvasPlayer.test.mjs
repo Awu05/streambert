@@ -363,3 +363,58 @@ test("plain HTTP without WebCodecs explains HTTPS/localhost instead of blaming t
     else delete globalThis.isSecureContext;
   }
 });
+
+test("car mode shows that it is loading until the first picture or an error", async () => {
+  installFakes();
+  const withSample = globalThis.fetch;
+  let release;
+  globalThis.fetch = async (url) => {
+    await new Promise((resolve) => { release = resolve; });
+    return withSample(url);
+  };
+  saveCarPlayback(true);
+  const first = renderPlayer({ carSrc: carSource });
+  await waitFor(() => assert.ok(release));
+  assert.ok(screen.getByText("Preparing the video…"));
+  release();
+  await waitFor(() => assert.ok(FakeVideoDecoder.instances.length > 0));
+  FakeAudioContext.instances.at(-1).currentTime = 0.6;
+  await waitFor(() => assert.ok(draws.length > 0));
+  await waitFor(() => assert.equal(screen.queryByText("Preparing the video…"), null));
+  first.unmount();
+
+  globalThis.fetch = async () => new Response("{}", { status: 502 });
+  renderPlayer({ carSrc: carSource });
+  await screen.findByRole("alert");
+  assert.equal(screen.queryByText("Preparing the video…"), null);
+});
+
+test("the loading message goes away on pause and in an unsupported browser", async () => {
+  installFakes();
+  const loading = () => screen.queryByText("Preparing the video…");
+  let requested = false;
+  globalThis.fetch = () => { requested = true; return new Promise(() => {}); };
+  saveCarPlayback(true);
+  const first = renderPlayer({ carSrc: carSource });
+  await waitFor(() => assert.ok(requested && loading()));
+  fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+  await waitFor(() => assert.equal(loading(), null));
+  first.unmount();
+
+  globalThis.VideoDecoder = undefined;
+  renderPlayer({ carSrc: carSource });
+  await screen.findByRole("alert");
+  assert.equal(loading(), null);
+});
+
+test("the big Play button isn't drawn over the loading message", async () => {
+  installFakes();
+  globalThis.fetch = () => new Promise(() => {});
+  const { container } = renderPlayer({ carSrc: carSource });
+  assert.ok(container.querySelector(".web-player-bigplay"), "shown before starting");
+  fireEvent.click(screen.getByRole("button", { name: "Options" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /Play while driving/ }));
+  await screen.findByText("Preparing the video…");
+  assert.equal(container.querySelector("[role=menu]"), null);
+  assert.equal(container.querySelector(".web-player-bigplay"), null);
+});
