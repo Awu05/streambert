@@ -126,10 +126,18 @@ test("RPC allowlist, browser login, static assets, signed stream children and fi
   const streams = createStreamRegistry({ now: () => now });
   const entry = streams.add({ url: base + "/list.m3u8", headers: {}, kind: "hls" });
   const converted = [];
+  const carCalls = [];
+  let holdCar = false;
+  const heldCarRes = [];
   const files = createFileHandler({
     getDownloads: () => [{ id: "sample", filePath: movie, subtitlePaths: [] }], isPathAllowed: guard, auth,
-    getProfile: profiles.get,
+    getProfile: profiles.get, now: () => now,
     detect: async () => true, convert: async (file) => { converted.push(file); },
+    carResponder: (_req, res, options) => {
+      carCalls.push(options);
+      if (holdCar) { heldCarRes.push(res); return; }
+      res.writeHead(200, { "Content-Type": "video/mp4" }).end("car stream");
+    },
   });
   const streamHandler = createStreamHandler({ streams, auth, authorizeUrl: async (value) => {
     const url = new URL(value);
@@ -191,9 +199,28 @@ test("RPC allowlist, browser login, static assets, signed stream children and fi
   const prepared = await (await request("/api/files/prepare/sample", post({}, headers))).json();
   assert.deepEqual(converted, [movie]);
   assert.match(prepared.src, /^\/api\/files\/download\/sample\?profile=default&exp=\d+&sig=[a-f0-9]{64}$/);
+  assert.match(prepared.carSrc, /^\/api\/files\/car\/sample\?profile=default&exp=\d+&sig=[a-f0-9]{64}$/);
   assert.equal((await request(prepared.src, { headers: { range: "bytes=0-9" } })).status, 206);
   assert.equal((await request(prepared.src.replace(/sig=[a-f0-9]+/, "sig=" + "0".repeat(64)))).status, 401);
   assert.equal((await request(prepared.src.replace("/download/", "/subtitle/") .replace("?", "/0?"))).status, 401);
+  // The car canvas player gets a signed ffmpeg stream of the local download.
+  const carReply = await request(prepared.carSrc + "&start=4.5&height=480");
+  assert.equal(carReply.status, 200);
+  assert.equal(await carReply.text(), "car stream");
+  assert.deepEqual(carCalls[0], { input: movie, start: 4.5, height: 480, hls: false });
+  assert.equal((await request(prepared.carSrc.replace(/sig=[a-f0-9]+/, "sig=" + "0".repeat(64)))).status, 401);
+  assert.equal((await request(prepared.carSrc, { method: "POST" })).status, 405);
+  // An open car stream keeps the file busy beyond the 90 s recentlyPlayed window.
+  holdCar = true;
+  const heldFetch = request(prepared.carSrc).then(async (res) => res.text());
+  for (let i = 0; i < 50 && !heldCarRes.length; i += 1) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(heldCarRes.length, 1);
+  now += 120000;
+  assert.equal(files.isBusy(movie), true, "car stream keeps file busy independent of recentlyPlayed");
+  heldCarRes[0].writeHead(200, { "Content-Type": "video/mp4" }).end("done");
+  assert.equal(await heldFetch, "done");
+  for (let i = 0; i < 50 && files.isBusy(movie); i += 1) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(files.isBusy(movie), false);
   assert.equal((await request(entry.path)).status, 403);
   // The player gets a signed path too: iOS's native HLS player may not send the cookie.
   const playerPath = signedStreamPath(entry, auth);

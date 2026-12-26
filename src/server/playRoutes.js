@@ -5,7 +5,7 @@ const { json, readJson } = require("./httpServer");
 const { authorizePublicUrl } = require("./netGuard");
 const { buildSourceUrl, validateSource, validSubtitleLanguage } = require("../shared/sources.js");
 const { subtitleToVtt } = require("./fileRoutes");
-const { signedStreamPath, streamLink, streamHeaders } = require("./streams");
+const { signedStreamPath, signedCarPath, streamLink, streamHeaders } = require("./streams");
 const { fetchPublic } = require("./sourceTest");
 const { inspectManifest } = require("./dashManifest");
 const { MAX_PLAYLIST_BYTES } = require("../ipc/streamProxy");
@@ -46,6 +46,7 @@ function createPlayHandler({ resolver, streams, auth, registry, hub, hiAnimeUser
     json(res, 200, {
       streamId: entry.id,
       src: signedStreamPath(entry, auth),
+      carSrc: signedCarPath(entry, auth),
       kind: entry.kind,
       subtitles: (entry.subtitles || []).flatMap(({ url, lang }) => {
         try { return [{ src: signedStreamPath(entry, auth, entry.pathFor(url)), lang }]; } catch { return []; }

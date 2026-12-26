@@ -12,6 +12,14 @@
   position: absolute; inset: 0; width: 100%; height: 100%;
   display: block; object-fit: contain; pointer-events: none;
 }
+.web-player-car-error {
+  position: absolute; z-index: 1; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: min(30rem, calc(100vw - 3rem)); padding: 1rem 1.25rem; border: 1px solid var(--border);
+  border-radius: var(--radius); background: rgba(17, 17, 17, .96); color: var(--text); text-align: center;
+}
+.web-player-car-error-message { margin: 0 0 .5rem; font-size: 15px; }
+.web-player-car-error-detail { margin: 0 0 1rem; color: var(--text3); font-size: 12px; overflow-wrap: anywhere; }
+.web-player-car-error-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: .75rem; }
 .web-player :focus-visible { outline: 3px solid var(--wp-accent-color); outline-offset: 2px; }
 body.tv-remote .web-player :focus-visible { outline-width: 5px; }
 

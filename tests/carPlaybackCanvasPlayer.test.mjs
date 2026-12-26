@@ -1,0 +1,338 @@
+// Play while driving with a real stream: the canvas WebCodecs engine takes
+// over from <video>, without ever loading a source into the video element.
+import { window } from "./dom.mjs";
+import { test, afterEach, after } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const { createElement: h, useState: useReactState } = await import("react");
+const { render, screen, fireEvent, cleanup, waitFor } = await import("@testing-library/react");
+await import("../src/i18n.js");
+const { default: WebPlayer } = await import("../src/components/WebPlayer.jsx");
+const { isCarPlaybackOn, saveCarPlayback } = await import("../src/web/carPlayback.js");
+
+const sample = readFileSync(fileURLToPath(new URL("./fixtures/car-sample.mp4", import.meta.url)));
+const HINT = "For passengers only. Keeps the picture visible in a moving Tesla.";
+
+class FakeVideoDecoder {
+  static instances = [];
+  constructor(init) {
+    this.output = init.output;
+    this.state = "unconfigured";
+    this.decodeQueueSize = 0;
+    FakeVideoDecoder.instances.push(this);
+  }
+  configure(config) { this.config = config; this.state = "configured"; }
+  decode(chunk) {
+    this.decodeQueueSize += 1;
+    this.output({
+      timestamp: chunk.timestamp, displayWidth: 160, displayHeight: 90, closed: false,
+      close() { this.closed = true; },
+    });
+    this.decodeQueueSize -= 1;
+  }
+  async flush() {}
+  close() { this.state = "closed"; }
+}
+class FakeAudioDecoder {
+  constructor(init) { this.output = init.output; this.state = "unconfigured"; this.decodeQueueSize = 0; }
+  configure(config) { this.config = config; this.state = "configured"; }
+  decode(chunk) {
+    const rate = this.config.sampleRate;
+    this.output({
+      numberOfFrames: Math.max(1, Math.round(rate * (chunk.duration || 20000) / 1e6)),
+      numberOfChannels: this.config.numberOfChannels, sampleRate: rate, timestamp: chunk.timestamp,
+      copyTo(plane) { plane.fill(0); }, close() {},
+    });
+  }
+  async flush() {}
+  close() { this.state = "closed"; }
+}
+class FakeChunk { constructor(init) { Object.assign(this, init); } }
+class FakeAudioContext {
+  static instances = [];
+  constructor() {
+    this.state = "suspended";
+    this.currentTime = 0;
+    this.destination = {};
+    FakeAudioContext.instances.push(this);
+  }
+  async resume() { this.state = "running"; }
+  async suspend() { this.state = "suspended"; }
+  async close() { this.state = "closed"; }
+  createGain() { return { gain: { value: 1 }, connect() {} }; }
+  createBuffer(channels, length, sampleRate) {
+    return { numberOfChannels: channels, length, sampleRate, copyToChannel() {} };
+  }
+  createBufferSource() {
+    return { connect() {}, addEventListener() {}, stop() {}, start() {} };
+  }
+}
+
+const originals = {};
+const FAKE_GLOBALS = {
+  VideoDecoder: FakeVideoDecoder, AudioDecoder: FakeAudioDecoder,
+  EncodedVideoChunk: FakeChunk, EncodedAudioChunk: FakeChunk, AudioContext: FakeAudioContext,
+};
+const originalGetContext = window.HTMLCanvasElement.prototype.getContext;
+const draws = [];
+window.HTMLCanvasElement.prototype.getContext = function getContext() {
+  return {
+    fillStyle: "",
+    fillRect() {},
+    drawImage: (...args) => draws.push(args),
+  };
+};
+let fetchCalls = [];
+const originalFetch = globalThis.fetch;
+
+function installFakes() {
+  for (const [name, value] of Object.entries(FAKE_GLOBALS)) {
+    originals[name] = globalThis[name];
+    globalThis[name] = value;
+  }
+  FakeVideoDecoder.instances = [];
+  FakeAudioContext.instances = [];
+  draws.length = 0;
+  fetchCalls = [];
+  globalThis.fetch = async (url) => {
+    const value = String(url);
+    fetchCalls.push(value);
+    if (value.includes("car.mp4")) {
+      return new Response(sample, { status: 200, headers: { "X-Streambert-Duration": "1.200" } });
+    }
+    if (value.includes("subtitles.vtt")) {
+      return new Response("WEBVTT\n\n00:00:00.500 --> 00:00:03.000\nHello from the car\n", { status: 200 });
+    }
+    return new Response("", { status: 404 });
+  };
+}
+
+afterEach(() => {
+  cleanup();
+  saveCarPlayback(false);
+  for (const [name, value] of Object.entries(originals)) {
+    if (value === undefined) delete globalThis[name];
+    else globalThis[name] = value;
+  }
+  globalThis.fetch = originalFetch;
+});
+after(() => {
+  window.HTMLCanvasElement.prototype.getContext = originalGetContext;
+});
+
+const carSource = "/s/car000000000000000000000000000001/car.mp4?exp=1&sig=x";
+const normalSource = "/s/car000000000000000000000000000001/index.mp4?exp=1&sig=x";
+
+function renderPlayer(props = {}) {
+  return render(h(WebPlayer, {
+    src: normalSource, carSrc: carSource, kind: "mp4", streamId: "car-stream",
+    startAt: 0, title: "Movie", onClose() {}, ...props,
+  }));
+}
+
+test("Play while driving switches to the canvas engine and leaves the video empty", async () => {
+  installFakes();
+  const { container } = renderPlayer();
+  const video = container.querySelector("video");
+  assert.equal(video.getAttribute("src"), normalSource);
+  Object.defineProperty(video, "paused", { configurable: true, get: () => false });
+  fireEvent.play(video);
+
+  fireEvent.click(screen.getByRole("button", { name: "Options" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /Play while driving/ }));
+  await waitFor(() => assert.equal(FakeVideoDecoder.instances.length, 1));
+
+  assert.equal(video.getAttribute("src"), null);
+  assert.equal(video.paused, false);
+  await waitFor(() => assert.ok(screen.getByText(HINT)));
+  assert.ok(fetchCalls.some((url) => url.includes("car.mp4?exp=1&sig=x&height=720&start=0.000")), fetchCalls.join("\n"));
+  assert.match(FakeVideoDecoder.instances[0].config.codec, /^avc1\./);
+
+  const audio = FakeAudioContext.instances[0];
+  audio.currentTime = 0.5;
+  await waitFor(() => assert.ok(draws.length > 0));
+  assert.equal(draws[0][0].displayWidth, 160);
+  await waitFor(() => {
+    const seek = container.querySelector("input[data-seek]");
+    assert.equal(seek.getAttribute("max"), "1.2");
+  });
+
+  // Turning it off tears the engine down and gives the stream back to <video>.
+  fireEvent.click(screen.getByRole("button", { name: "Options" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /Play while driving/ }));
+  await waitFor(() => assert.equal(video.getAttribute("src"), normalSource));
+  assert.equal(FakeAudioContext.instances[0].state, "closed");
+  assert.equal(container.querySelector("canvas.web-player-mirror"), null);
+});
+
+test("car mode controls pause, resume and seek through the canvas player", async () => {
+  installFakes();
+  saveCarPlayback(true);
+  const { container } = renderPlayer();
+  await waitFor(() => assert.equal(FakeVideoDecoder.instances.length, 1));
+  const audio = FakeAudioContext.instances[0];
+  await waitFor(() => assert.ok(screen.getByRole("button", { name: "Pause" })));
+
+  fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+  await waitFor(() => assert.equal(audio.state, "suspended"));
+  await waitFor(() => assert.ok(screen.getByRole("button", { name: "Play" })));
+  fireEvent.click(screen.getByRole("button", { name: "Play" }));
+  await waitFor(() => assert.equal(audio.state, "running"));
+  await waitFor(() => assert.ok(screen.getByRole("button", { name: "Pause" })));
+
+  const beforeSeekDecoders = FakeVideoDecoder.instances.length;
+  const seek = container.querySelector("input[data-seek]");
+  fireEvent.change(seek, { target: { value: "0.5" } });
+  await waitFor(() => assert.ok(fetchCalls.some((url) => url.includes("start=0.500")), fetchCalls.join("\n")));
+  await waitFor(() => assert.ok(FakeVideoDecoder.instances.length > beforeSeekDecoders));
+});
+
+test("the remembered car setting starts the canvas engine without loading <video>", async () => {
+  installFakes();
+  saveCarPlayback(true);
+  const { container } = renderPlayer();
+  const video = container.querySelector("video");
+  await waitFor(() => assert.equal(FakeVideoDecoder.instances.length, 1));
+  assert.equal(video.getAttribute("src"), null);
+  assert.ok(fetchCalls.some((url) => url.includes("car.mp4")));
+  assert.ok(!fetchCalls.some((url) => url.includes("index.mp4")));
+});
+
+test("car mode shows WebVTT subtitles from the canvas clock", async () => {
+  installFakes();
+  saveCarPlayback(true);
+  const { container } = renderPlayer({
+    subtitles: [{ src: "/subtitles.vtt", lang: "en", label: "English", default: true }],
+    subtitleLanguage: "en",
+  });
+  await waitFor(() => assert.equal(FakeVideoDecoder.instances.length, 1));
+  await waitFor(() => assert.ok(fetchCalls.some((url) => url.includes("subtitles.vtt"))));
+  const audio = FakeAudioContext.instances[0];
+  audio.currentTime = 2;
+  await waitFor(() => assert.ok(screen.getByText("Hello from the car")), { timeout: 1500 });
+  assert.ok(container.querySelector(".web-player-caption"));
+});
+
+// A parent that behaves like BrowserMediaPlayer/DownloadedWebPlayer on fatal errors.
+function FatalParentProbe({ ...props }) {
+  const [failed, setFailed] = useReactState(false);
+  if (failed) return h("div", { "data-testid": "parent-fatal" }, "fatal parent screen");
+  return h(WebPlayer, {
+    src: normalSource, carSrc: carSource, kind: "mp4", streamId: "car-stream",
+    startAt: 0, title: "Movie", onClose() {},
+    onError: (message) => { errors.push(message); setFailed(true); }, ...props,
+  });
+}
+const errors = [];
+
+test("missing WebCodecs never ejects to a fatal parent screen and can be turned off in place", async () => {
+  installFakes();
+  errors.length = 0;
+  globalThis.VideoDecoder = undefined;
+  saveCarPlayback(true);
+  const { container } = render(h(FatalParentProbe, {}));
+  await waitFor(() => assert.ok(screen.getByText(/Play while driving needs a browser with WebCodecs/)));
+  assert.equal(errors.length, 0, "parent onError was not called");
+  assert.equal(screen.queryByTestId("parent-fatal"), null);
+  assert.equal(isCarPlaybackOn(), true, "setting stays on until user turns it off");
+  assert.equal(container.querySelector("video").getAttribute("src"), null);
+  assert.equal(fetchCalls.length, 0);
+
+  fireEvent.click(screen.getByRole("button", { name: "Turn off Play while driving" }));
+  await waitFor(() => assert.equal(container.querySelector("video").getAttribute("src"), normalSource));
+  assert.equal(isCarPlaybackOn(), false);
+  assert.equal(screen.queryByText(/Play while driving needs a browser with WebCodecs/), null);
+});
+
+test("an HTTP 502 from the car stream offers Retry inside the player and Retry succeeds", async () => {
+  installFakes();
+  errors.length = 0;
+  let failCar = true;
+  globalThis.fetch = async (url) => {
+    const value = String(url);
+    fetchCalls.push(value);
+    if (value.includes("car.mp4") && failCar) {
+      return new Response(JSON.stringify({ error: "Could not start in-car playback", detail: "ffmpeg missing" }), {
+        status: 502, headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (value.includes("car.mp4")) {
+      return new Response(sample, { status: 200, headers: { "X-Streambert-Duration": "1.200" } });
+    }
+    return new Response("", { status: 404 });
+  };
+  saveCarPlayback(true);
+  const { container } = render(h(FatalParentProbe, {}));
+  await waitFor(() => assert.ok(screen.getByText(/in-car player: ffmpeg missing/)));
+  assert.equal(errors.length, 0);
+  assert.equal(screen.queryByTestId("parent-fatal"), null);
+
+  failCar = false;
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => assert.equal(FakeVideoDecoder.instances.length, 1));
+  await waitFor(() => assert.equal(screen.queryByText(/in-car player: ffmpeg missing/), null));
+  assert.ok(container.querySelector("canvas.web-player-mirror"));
+  assert.equal(isCarPlaybackOn(), true);
+});
+
+test("changing quality in car mode reloads the car stream at that height from the current position", async () => {
+  installFakes();
+  saveCarPlayback(true);
+  renderPlayer({ kind: "hls" });
+  await waitFor(() => assert.equal(FakeVideoDecoder.instances.length, 1));
+  await waitFor(() => assert.ok(fetchCalls.some((url) => url.includes("height=720"))));
+
+  const seekInput = document.querySelector("input[data-seek]");
+  fireEvent.change(seekInput, { target: { value: "0.5" } });
+  await waitFor(() => assert.ok(fetchCalls.some((url) => url.includes("start=0.500"))));
+
+  fireEvent.click(screen.getByRole("button", { name: "Options" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /Quality/ }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "480p" }));
+  await waitFor(() => {
+    const urls = fetchCalls.filter((url) => url.includes("car.mp4")).map((url) => new URL(url));
+    assert.ok(urls.some((url) => url.searchParams.get("height") === "480" &&
+      Number(url.searchParams.get("start")) > 0.2), fetchCalls.join("\n"));
+  });
+});
+
+test("car mode reports progress on pause", async () => {
+  installFakes();
+  saveCarPlayback(true);
+  const progress = [];
+  const { container } = renderPlayer({ onProgress: (p) => progress.push(p) });
+  const video = container.querySelector("video");
+  await waitFor(() => assert.equal(video.paused, false));
+  progress.length = 0;
+  fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+  await waitFor(() => assert.equal(progress.length, 1));
+  assert.equal(typeof progress[0].currentTime, "number");
+  assert.equal(video.paused, true);
+});
+
+test("toggling car mode keeps pause state in both directions", async () => {
+  installFakes();
+  const playSpy = window.HTMLMediaElement.prototype.play;
+  let nativePlays = 0;
+  window.HTMLMediaElement.prototype.play = function play() { nativePlays += 1; return playSpy.call(this); };
+  try {
+    // Start native and paused, then toggle car mode on: stays paused.
+    const { container } = renderPlayer({ carSrc: carSource, startAt: 0 });
+    const video = container.querySelector("video");
+    fireEvent.click(screen.getByRole("button", { name: "Options" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Play while driving/ }));
+    await waitFor(() => assert.equal(FakeVideoDecoder.instances.length, 1));
+    assert.equal(video.paused, true, "paused car mode stays paused");
+
+    // Toggle back off while paused: native player must not autoplay.
+    const beforeNative = nativePlays;
+    fireEvent.click(screen.getByRole("button", { name: "Options" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Play while driving/ }));
+    await waitFor(() => assert.equal(video.getAttribute("src"), normalSource));
+    assert.equal(nativePlays, beforeNative, "native player did not autoplay after toggle");
+  } finally {
+    window.HTMLMediaElement.prototype.play = playSpy;
+  }
+});

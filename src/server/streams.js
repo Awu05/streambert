@@ -83,6 +83,10 @@ function signedStreamPath(entry, auth, path = entry.path) {
   return `${path}?${auth.signUrl(`/s/${entry.id}`, STREAM_TTL_SECONDS)}`;
 }
 
+function signedCarPath(entry, auth) {
+  return `/s/${entry.id}/car.mp4?${auth.signUrl(`/s/${entry.id}`, STREAM_TTL_SECONDS)}`;
+}
+
 function signedDashPrefix(entry, auth) {
   const scope = `/s/${entry.id}`;
   const signature = new URLSearchParams(auth.signUrl(scope, STREAM_TTL_SECONDS));
@@ -159,4 +163,4 @@ function createStreamHandler({ streams, auth, authorizeUrl }) {
   };
 }
 
-module.exports = { createStreamRegistry, createStreamHandler, signedStreamPath, signedDashPrefix, streamLink, streamHeaders };
+module.exports = { createStreamRegistry, createStreamHandler, signedStreamPath, signedCarPath, signedDashPrefix, streamLink, streamHeaders };

@@ -227,7 +227,7 @@ export default function BrowserMediaPlayer({
       </div>
     );
     return createPortal(<WebPlayer streamId={stream.streamId}
-      src={stream.src} kind={stream.kind} startAt={progressStart.current} subtitles={subtitles}
+      src={stream.src} carSrc={stream.carSrc} kind={stream.kind} startAt={progressStart.current} subtitles={subtitles}
       pickedSubtitle={customTracks[customTracks.length - 1]}
       subtitleLanguage={subtitleLang || "en"} subtitleChoice={subtitleChoice}
       skipMedia={{ tmdbId: itemId, mediaType, season: tmdbSeason, episode: tmdbEpisode,

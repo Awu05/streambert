@@ -10,7 +10,9 @@ import {
 } from "../web/hlsStart";
 import { createPlaybackStats } from "../web/playbackStats";
 import { startCanvasMirror } from "../web/canvasMirror";
+import { installCarMediaFacade } from "../web/carMediaFacade";
 import { isCarPlaybackOn, saveCarPlayback } from "../web/carPlayback";
+import { activeCueText, parseVttCues } from "../web/vttCues";
 import PlaybackStatsOverlay from "./PlaybackStatsOverlay";
 import { mapPlayerKey } from "../web/playerKeys";
 import { itemOutcome, panelBackTarget } from "../web/panelNav";
@@ -152,7 +154,7 @@ export default function WebPlayer(props) {
 }
 
 function Player({
-  src, kind, streamId, startAt, subtitles = EMPTY_TRACKS, pickedSubtitle, subtitleLanguage, subtitleChoice,
+  src, carSrc, kind, streamId, startAt, subtitles = EMPTY_TRACKS, pickedSubtitle, subtitleLanguage, subtitleChoice,
   title, accent, onProgress, onEnded,
   onClose, onError, onNext, overlay, menus = [], episodePanels, skipMedia,
   host, home,
@@ -175,6 +177,15 @@ function Player({
   const callbacks = useRef({});
   callbacks.current = { onProgress, onEnded, onError, t };
   const resume = useRef(startAt);
+  // Position/pause state to continue from when Play while driving switches engines.
+  const resumeFromToggle = useRef(null);
+  const resumePausedFromToggle = useRef(null);
+  const carReloadPaused = useRef(null);
+  const carStreamKeyRef = useRef(null);
+  const carPositionRef = useRef(0);
+  const carCuesRef = useRef([]);
+  const carCaptionRef = useRef("");
+  const carTimeRef = useRef(0);
   // The latest startAt, for when a new stream replaces the current one in the
   // same <video> (next episode: the video, and picture-in-picture, stay up)
   const startAtRef = useRef(startAt);
@@ -217,8 +228,15 @@ function Player({
   );
   const [dashTracks, setDashTracks] = useState(EMPTY_TRACKS);
   const [carPlayback, setCarPlayback] = useState(isCarPlaybackOn);
+  const [carCaption, setCarCaption] = useState("");
+  const [carError, setCarError] = useState(null);
+  const [carRetry, setCarRetry] = useState(0);
   const [hint, setHint] = useState("");
   const [panel, setPanel] = useState(null);
+  // A car stream plays through the canvas-only WebCodecs player, never <video>.
+  const carActive = carPlayback && !!carSrc;
+  const preferredHeightForCar = preferredQualityHeight(preferredQuality);
+  const carHeight = preferredHeightForCar > 0 ? Math.min(1080, Math.max(360, preferredHeightForCar)) : 720;
   const pictureInPicture = usePictureInPicture(videoRef, host, home);
   const { tracks, selected, selectTrack, toggleSubtitles, caption, reuseTracks } = useSubtitles({
     videoRef, stream: `${kind} ${streamId} ${src}`, subtitles, pickedSubtitle,
@@ -355,7 +373,10 @@ function Player({
 
   useEffect(() => {
     container.current?.focus();
-    return () => clearTimeout(hideTimer.current);
+    return () => {
+      clearTimeout(hideTimer.current);
+      clearTimeout(hintTimer.current);
+    };
   }, []);
   // Moving the player to its picture-in-picture window, or back, drops its
   // focus. Back over the page it takes the focus from whatever it covers.
@@ -388,18 +409,242 @@ function Player({
     return () => document.removeEventListener("fullscreenchange", update);
   }, []);
   useEffect(() => {
-    if (!carPlayback) return undefined;
+    if (!carPlayback || carActive) return undefined;
     const video = videoRef.current;
     const canvas = canvasRef.current;
     if (!video || !canvas) return undefined;
     return startCanvasMirror(video, canvas, () => playbackStats.current?.frameCopied());
-  }, [carPlayback, src, kind, streamId]);
+  }, [carPlayback, carActive, src, kind, streamId]);
   // A reminder for every video, not only when the mode is turned on
   useEffect(() => {
     if (carPlayback && started) showHint(callbacks.current.t("player.carPlaybackHint"), 4500);
   }, [carPlayback, started]);
 
+  // Subtitles during canvas playback: parse the chosen WebVTT file and pick
+  // cues from the car player's clock instead of a <video>'s text tracks.
   useEffect(() => {
+    carCuesRef.current = [];
+    carCaptionRef.current = "";
+    setCarCaption("");
+    if (!carActive || typeof selected?.id !== "string") return undefined;
+    const controller = new AbortController();
+    fetch(selected.id, { signal: controller.signal, credentials: "same-origin" })
+      .then((response) => (response.ok ? response.text() : ""))
+      .then((text) => {
+        if (controller.signal.aborted || !text) return;
+        carCuesRef.current = parseVttCues(text);
+        const next = activeCueText(carCuesRef.current, carTimeRef.current);
+        if (next !== carCaptionRef.current) {
+          carCaptionRef.current = next;
+          setCarCaption(next);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [carActive, selected?.id]);
+
+  useEffect(() => {
+    if (!carActive) return undefined;
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    if (!video || !canvas) return undefined;
+    const streamKey = `${streamId}\n${carSrc}`;
+    const sameStream = carStreamKeyRef.current === streamKey;
+    carStreamKeyRef.current = streamKey;
+    const toggledStart = resumeFromToggle.current;
+    resumeFromToggle.current = null;
+    const toggledPaused = resumePausedFromToggle.current;
+    resumePausedFromToggle.current = null;
+    const reloadPaused = carReloadPaused.current;
+    carReloadPaused.current = null;
+    const start = Math.max(0, toggledStart ?? (sameStream ? carPositionRef.current : startAtRef.current ?? 0));
+    const initialPaused = reloadPaused ?? toggledPaused ?? false;
+    const resumeSaved = toggledStart === null && !sameStream;
+    resume.current = start;
+    reportedCredits.current = false;
+    setCarError(null);
+    setStarted(false);
+    setPaused(initialPaused);
+    setAt(start);
+    setDuration(0);
+    setBuffered(EMPTY_RANGES);
+    setLevels([]);
+    setQuality(-1);
+    setDashTracks(EMPTY_TRACKS);
+    setHint("");
+    const stats = createPlaybackStats();
+    playbackStats.current = stats;
+    const reportOwn = callbacks.current.onProgress;
+    const facade = installCarMediaFacade(video, {
+      paused: initialPaused, currentTime: start, volume, muted,
+    });
+    carTimeRef.current = start;
+    carPositionRef.current = start;
+    let player = null;
+    let cancelled = false;
+    let reportedError = false;
+    let seekTimer = null;
+    let pendingSeek = null;
+    let wantPaused = initialPaused;
+    const report = () => callbacks.current.onProgress?.({
+      currentTime: facade.state.currentTime, duration: facade.state.duration,
+    });
+    const interval = setInterval(() => {
+      if (!facade.state.paused && !reportedError) report();
+    }, 5000);
+    const updateCaption = (time) => {
+      const next = activeCueText(carCuesRef.current, time);
+      if (next === carCaptionRef.current) return;
+      carCaptionRef.current = next;
+      setCarCaption(next);
+    };
+    // Car engine failures stay inside WebPlayer (with Retry / turn-off buttons)
+    // instead of calling onError, which parents treat as fatal and unmount us.
+    function reportCarError(message, detail = "") {
+      if (cancelled || reportedError) return;
+      reportedError = true;
+      wantPaused = true;
+      clearTimeout(seekTimer);
+      facade.state.seeking = false;
+      try { player?.pause?.(); } catch {}
+      facade.state.paused = true;
+      setPaused(true);
+      setCarError({ message, detail });
+    }
+    const onPauseReport = () => { if (!cancelled && !reportedError) report(); };
+    video.addEventListener("pause", onPauseReport);
+    facade.handlers.play = () => {
+      wantPaused = false;
+      if (player) return player.play();
+      facade.state.paused = false;
+      setPaused(false);
+      return Promise.resolve();
+    };
+    facade.handlers.pause = () => {
+      wantPaused = true;
+      if (player) player.pause();
+      else {
+        facade.state.paused = true;
+        setPaused(true);
+        report();
+      }
+    };
+    facade.handlers.volume = (value) => { player?.setVolume(value); };
+    facade.handlers.muted = (value) => {
+      if (!player) return;
+      void Promise.resolve(player.setMuted(value)).catch(() => {});
+    };
+    facade.handlers.seek = (value) => {
+      const max = facade.state.duration;
+      const target = Math.max(0, Number.isFinite(max) && max > 0 ? Math.min(value, max) : value);
+      pendingSeek = target;
+      facade.state.currentTime = target;
+      carPositionRef.current = target;
+      facade.state.seeking = true;
+      setAt(target);
+      clearTimeout(seekTimer);
+      seekTimer = setTimeout(() => {
+        // Keep pendingSeek if the module is still loading; initial load applies it.
+        if (cancelled || !player) return;
+        const next = pendingSeek ?? target;
+        pendingSeek = null;
+        player.seek(next);
+        facade.state.seeking = false;
+      }, 150);
+    };
+    import("../web/carPlayer").then(({ CarPlayer, carPlayerAvailable }) => {
+      if (cancelled) return;
+      if (!carPlayerAvailable()) {
+        reportCarError(callbacks.current.t("player.carPlaybackUnsupported"));
+        return;
+      }
+      player = new CarPlayer({
+        canvas,
+        hooks: {
+          onTime: (seconds) => {
+            if (cancelled || reportedError || facade.state.seeking) return;
+            facade.state.currentTime = seconds;
+            carPositionRef.current = seconds;
+            carTimeRef.current = seconds;
+            facade.state.readyState = 4;
+            updateCaption(seconds);
+            facade.emit("timeupdate");
+          },
+          onDuration: (value) => {
+            if (cancelled || reportedError) return;
+            facade.state.duration = value;
+            facade.emit("durationchange");
+          },
+          onState: (isPaused) => {
+            if (cancelled) return;
+            wantPaused = isPaused;
+            facade.state.paused = isPaused;
+            facade.emit(isPaused ? "pause" : "play");
+            if (!isPaused) facade.emit("playing");
+          },
+          onDimensions: (width, height) => {
+            if (cancelled || reportedError) return;
+            facade.state.videoWidth = width;
+            facade.state.videoHeight = height;
+            facade.emit("resize");
+          },
+          onAudioBlocked: () => {
+            if (cancelled || reportedError) return;
+            facade.state.muted = true;
+            setMuted(true);
+            setAutoMuted(true);
+          },
+          onFrame: () => playbackStats.current?.frameCopied(),
+          onEnded: () => {
+            if (cancelled || reportedError) return;
+            report();
+            callbacks.current.onEnded?.();
+          },
+          onError: (error) => {
+            reportCarError(callbacks.current.t("player.streamError"),
+              `in-car player: ${error?.message || error || "playback failed"}`);
+          },
+        },
+      });
+      player.setVolume(facade.state.volume);
+      player.setMuted(facade.state.muted);
+      const hadPendingSeek = pendingSeek !== null;
+      const loadStart = Math.max(0, pendingSeek ?? start);
+      pendingSeek = null;
+      clearTimeout(seekTimer);
+      facade.state.seeking = false;
+      facade.state.currentTime = loadStart;
+      const separator = carSrc.includes("?") ? "&" : "?";
+      player.load({
+        url: `${carSrc}${separator}height=${carHeight}`,
+        start: loadStart,
+        duration: 0,
+        autoplay: !wantPaused,
+        resumeFromSaved: resumeSaved && !hadPendingSeek,
+      }).catch((error) => {
+        reportCarError(callbacks.current.t("player.streamError"),
+          `in-car player: ${error?.message || error}`);
+      });
+    }).catch((error) => {
+      reportCarError(callbacks.current.t("player.carPlaybackUnsupported"),
+        error?.message || String(error));
+    });
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      clearTimeout(seekTimer);
+      clearTimeout(hintTimer.current);
+      video.removeEventListener("pause", onPauseReport);
+      reportOwn?.({ currentTime: facade.state.currentTime, duration: facade.state.duration });
+      const activePlayer = player;
+      player = null;
+      activePlayer?.destroy();
+      facade.restore();
+    };
+  }, [carActive, carSrc, src, kind, streamId, carHeight, carRetry]);
+
+  useEffect(() => {
+    if (carActive) return undefined;
     const video = videoRef.current;
     let cancelled = false;
     let native = kind !== "hls" && kind !== "dash";
@@ -407,7 +652,11 @@ function Player({
     dashFixedHeight.current = fixedHeight > 0 && storage.get(STORAGE_KEYS.FIXED_QUALITY) === true
       ? fixedHeight : 0;
     // Per-stream state starts over (the first run is the initial state anyway)
-    resume.current = startAtRef.current;
+    const toggledStart = resumeFromToggle.current;
+    resumeFromToggle.current = null;
+    const startPaused = resumePausedFromToggle.current;
+    resumePausedFromToggle.current = null;
+    resume.current = toggledStart ?? startAtRef.current;
     reportedCredits.current = false;
     setStarted(false);
     setAt(0);
@@ -417,6 +666,7 @@ function Player({
     setQuality(-1);
     setDashTracks(EMPTY_TRACKS);
     setHint("");
+    if (startPaused) setPaused(true);
     const stats = createPlaybackStats();
     playbackStats.current = stats;
     const stallStarted = () => { if (!video.seeking && video.currentTime > 0) stats.stallStarted(); };
@@ -437,10 +687,17 @@ function Player({
         void video.play().catch(() => {});
       });
     };
+    const startPlayback = () => {
+      if (startPaused) {
+        setPaused(true);
+        return;
+      }
+      tryPlay();
+    };
     const playNatively = () => {
       native = true;
       video.src = src;
-      tryPlay();
+      startPlayback();
     };
     if (kind === "dash") {
       const reportError = (detail) => callbacks.current.onError?.(callbacks.current.t("player.streamError"), detail);
@@ -477,7 +734,7 @@ function Player({
           });
           player.on(MediaPlayer.events.STREAM_INITIALIZED, () => {
             if (cancelled) return;
-            tryPlay();
+            startPlayback();
           });
           player.on(MediaPlayer.events.ERROR, ({ error }) => {
             if (!cancelled) reportError("dash.js: " + (error?.message || error?.code || error || "unknown error"));
@@ -523,7 +780,7 @@ function Player({
               setQuality(start);
             }
           }
-          tryPlay();
+          startPlayback();
         });
         // hls.js samples bandwidth as each main fragment is buffered: keep the
         // estimate for the next stream (the first sample, then at most every
@@ -618,7 +875,7 @@ function Player({
       video.removeAttribute("src");
       video.load();
     };
-  }, [src, kind, streamId, reuseTracks]);
+  }, [src, kind, streamId, reuseTracks, carActive]);
 
   // TV remote mode: when the next-episode prompt appears while the video has
   // focus, move focus to it so OK plays the next episode (Back returns to the
@@ -721,6 +978,10 @@ function Player({
     const height = preferredQualityHeight(value);
     setPreferredQuality(value);
     storage.set(STORAGE_KEYS.PREFERRED_QUALITY, value);
+    if (carActive) {
+      carReloadPaused.current = videoRef.current?.paused ?? false;
+      return;
+    }
     if (!height) {
       setFixedQuality(false);
       storage.set(STORAGE_KEYS.FIXED_QUALITY, false);
@@ -750,10 +1011,24 @@ function Player({
     const index = pickPreferredLevel(levels, height);
     if (index !== -1) setLevel(index);
   }
-  function toggleCarPlayback() {
-    const next = !carPlayback;
+  function setCarModeEnabled(enabled) {
+    const next = !!enabled;
+    const video = videoRef.current;
+    if (carSrc && video && Number.isFinite(video.currentTime)) resumeFromToggle.current = video.currentTime;
+    if (carSrc && video) resumePausedFromToggle.current = video.paused;
     setCarPlayback(next);
     saveCarPlayback(next);
+    setCarError(null);
+  }
+  function toggleCarPlayback() {
+    setCarModeEnabled(!carPlayback);
+  }
+  function retryCarPlayback() {
+    const video = videoRef.current;
+    if (video && Number.isFinite(video.currentTime)) resumeFromToggle.current = video.currentTime;
+    carReloadPaused.current = false;
+    setCarError(null);
+    setCarRetry((count) => count + 1);
   }
   function fullscreen() {
     if (pictureInPicture.floating) return;
@@ -874,36 +1149,47 @@ function Player({
       ],
     });
   }
-  if (kind === "hls" || kind === "dash") {
+  if (carActive || kind === "hls" || kind === "dash") {
     const preferredHeight = preferredQualityHeight(preferredQuality);
-    const heights = new Set([480, 720, 1080]);
-    if (preferredHeight > 0) heights.add(preferredHeight);
-    for (const level of levels) {
-      const height = Number(level?.height);
-      if (Number.isFinite(height) && height > 0) heights.add(Math.round(height));
-    }
-    const items = [
-      {
-        key: "auto", label: t("player.qualityAuto"), selected: preferredHeight === 0,
-        onSelect: () => chooseQuality("auto"),
-      },
-      ...[...heights].sort((a, b) => b - a).map((height) => ({
-        key: String(height), label: `${height}p`, selected: preferredHeight === height,
-        onSelect: () => chooseQuality(height),
-      })),
-    ];
-    if (preferredHeight > 0) {
-      items.push({
-        key: "fixed", label: t("player.qualityFixed"), detail: t("player.qualityFixedDesc"),
-        selected: fixedQuality, toggle: true, keepOpen: true,
-        onSelect: () => chooseQualityFixed(!fixedQuality),
+    if (carActive) {
+      const heights = [...new Set([480, 720, 1080, carHeight])].sort((a, b) => b - a);
+      playerMenus.push({
+        id: "quality", label: t("player.quality"), value: `${carHeight}p`,
+        items: heights.map((height) => ({
+          key: String(height), label: `${height}p`, selected: carHeight === height,
+          onSelect: () => chooseQuality(height),
+        })),
+      });
+    } else {
+      const heights = new Set([480, 720, 1080]);
+      if (preferredHeight > 0) heights.add(preferredHeight);
+      for (const level of levels) {
+        const height = Number(level?.height);
+        if (Number.isFinite(height) && height > 0) heights.add(Math.round(height));
+      }
+      const items = [
+        {
+          key: "auto", label: t("player.qualityAuto"), selected: preferredHeight === 0,
+          onSelect: () => chooseQuality("auto"),
+        },
+        ...[...heights].sort((a, b) => b - a).map((height) => ({
+          key: String(height), label: `${height}p`, selected: preferredHeight === height,
+          onSelect: () => chooseQuality(height),
+        })),
+      ];
+      if (preferredHeight > 0) {
+        items.push({
+          key: "fixed", label: t("player.qualityFixed"), detail: t("player.qualityFixedDesc"),
+          selected: fixedQuality, toggle: true, keepOpen: true,
+          onSelect: () => chooseQualityFixed(!fixedQuality),
+        });
+      }
+      playerMenus.push({
+        id: "quality", label: t("player.quality"),
+        value: preferredHeight > 0 ? `${preferredHeight}p` : t("player.qualityAuto"),
+        items,
       });
     }
-    playerMenus.push({
-      id: "quality", label: t("player.quality"),
-      value: preferredHeight > 0 ? `${preferredHeight}p` : t("player.qualityAuto"),
-      items,
-    });
   }
   const optionMenus = [...playerMenus, ...menus, {
     id: "car-playback", label: t("player.carPlayback"),
@@ -1022,6 +1308,7 @@ function Player({
   const muteLabel = muted ? "Unmute" : "Mute";
   const playedPercent = duration > 0 ? Math.min(100, Math.max(0, at / duration * 100)) : 0;
   const bufferedAmount = bufferedAhead(buffered, at);
+  const shownCaption = carActive ? carCaption : caption;
   const fullscreenLabel = isFullscreen ? "Exit full screen" : "Full screen";
   const pictureInPictureLabel = pictureInPicture.active ? "Exit picture-in-picture" : "Picture-in-picture";
 
@@ -1044,15 +1331,27 @@ function Player({
             ? "This video format cannot play in this browser." : "The video could not play.",
           `${hls.current ? "hls.js" : "built-in player"}: error ${error.code}${error.message ? ` (${error.message})` : ""}`);
         }}>
-        {subtitles.map((track, index) => (
+        {!carActive && subtitles.map((track, index) => (
           <track key={`${track.src}-${index}`} data-player-subtitle kind="subtitles" src={track.src}
             default={track.src === selected?.id}
             srcLang={trackLanguage(track.lang)} label={track.label || track.lang || "Subtitles"} />
         ))}
       </video>
       {carPlayback && <canvas ref={canvasRef} className="web-player-mirror" aria-hidden="true" />}
-      {selected && !pictureInPicture.native && caption && <div className="web-player-caption" aria-live="polite"
-        style={{ bottom: captionBottom, fontSize: captionSize }}><span>{caption}</span></div>}
+      {carActive && carError && (
+        <div className="web-player-car-error" role="alert">
+          <p className="web-player-car-error-message">{carError.message}</p>
+          {carError.detail && <p className="web-player-car-error-detail">{carError.detail}</p>}
+          <div className="web-player-car-error-actions">
+            <button type="button" className="btn btn-primary" onClick={retryCarPlayback}>{t("player.retry")}</button>
+            <button type="button" className="btn btn-secondary" onClick={() => setCarModeEnabled(false)}>
+              {t("player.carPlaybackTurnOff")}
+            </button>
+          </div>
+        </div>
+      )}
+      {selected && !pictureInPicture.native && shownCaption && <div className="web-player-caption" aria-live="polite"
+        style={{ bottom: captionBottom, fontSize: captionSize }}><span>{shownCaption}</span></div>}
       {overlay}
       {showStats && <PlaybackStatsOverlay videoRef={videoRef} hlsRef={hls} statsRef={playbackStats} kind={kind}
         carPlayback={carPlayback} />}
@@ -1071,7 +1370,7 @@ function Player({
       {autoMuted && muted && <button className="web-player-unmute" data-mute-toggle onClick={toggleMute}>
         <MutedIcon /><span>Tap to unmute</span>
       </button>}
-      {!started && paused && !panel && <button className="web-player-bigplay" onClick={togglePlay} aria-label="Play">
+      {!started && paused && !panel && !carError && <button className="web-player-bigplay" onClick={togglePlay} aria-label="Play">
         <PlayIcon />
       </button>}
       <div className="web-player-top" data-visible={visible}>

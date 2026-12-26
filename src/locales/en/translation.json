@@ -133,6 +133,9 @@
     "qualityFixedDesc": "Locks new videos to this quality instead of adapting.",
     "carPlayback": "Play while driving",
     "carPlaybackHint": "For passengers only. Keeps the picture visible in a moving Tesla.",
+    "carPlaybackUnsupported": "Play while driving needs a browser with WebCodecs. Turn it off to play normally.",
+    "carPlaybackTurnOff": "Turn off Play while driving",
+    "retry": "Retry",
     "dashUnsupported": "This stream can't play on this device. Try another source or open it in another app.",
     "dashNoDownload": "Downloading isn't available for this stream.",
     "sourceStatus": {
