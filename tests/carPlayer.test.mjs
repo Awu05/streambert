@@ -556,3 +556,45 @@ test("startup watchdog fails a hung start with an error instead of an endless bl
   await new Promise((resolve) => setTimeout(resolve, 350));
   assert.deepEqual(healthyErrors, []);
 });
+
+test("startup watchdog ignores a stopped player and a decoded but undrawn picture", async () => {
+  const start = async (act) => {
+    const errors = [];
+    const player = new CarPlayer({ canvas: canvas(), hooks: { onError: (e) => errors.push(e.message) }, startTimeoutMs: 50 });
+    players.push(player);
+    await player.load({ url: "/s/test/car.mp4?exp=1&sig=x", start: 0, duration: 100, autoplay: true });
+    await act(player);
+    return errors;
+  };
+  const hang = () => setupGlobals({ fetchImpl: () => new Promise(() => {}) });
+  hang();
+  const paused = await start((player) => player.pause());
+  const ended = await start((player) => player.seek(100));
+  setupGlobals();
+  // A hidden tab: frames are decoded, but requestAnimationFrame never runs.
+  const hidden = await start(async (player) => {
+    await settle();
+    assert.ok(player.frames.length > 0);
+    assert.equal(player.previewDrawn, false);
+  });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.deepEqual({ paused, ended, hidden }, { paused: [], ended: [], hidden: [] });
+});
+
+test("startup watchdog waits while data keeps arriving, then fails once it stops", async () => {
+  let body;
+  setupGlobals({
+    fetchImpl: async () => new Response(new ReadableStream({ start(controller) { body = controller; } })),
+  });
+  const errors = [];
+  const player = new CarPlayer({ canvas: canvas(), hooks: { onError: (e) => errors.push(e.message) }, startTimeoutMs: 600 });
+  players.push(player);
+  await player.load({ url: "/s/test/car.mp4?exp=1&sig=x", start: 0, autoplay: true });
+  for (let i = 0; i < 12; i++) {
+    body.enqueue(new Uint8Array([0, 0, 0, 8, 0x66, 0x72, 0x65, 0x65])); // an empty "free" box
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.deepEqual(errors, []);
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  assert.deepEqual(errors, ["Timed out starting in-car playback"]);
+});

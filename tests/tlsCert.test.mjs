@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { X509Certificate } from "node:crypto";
 import { createRequire } from "node:module";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 
 const require = createRequire(import.meta.url);
 const { createSelfSignedPair, loadOrCreateTlsOptions } = require("../src/server/tlsCert");
@@ -136,7 +136,24 @@ test("HTTP and built-in HTTPS servers share routes with secure cookies and HTTPS
   });
   assert.equal(login.status, 204);
   const cookies = Array.isArray(login.headers["set-cookie"]) ? login.headers["set-cookie"] : [login.headers["set-cookie"]];
-  assert.ok(cookies.some((c) => c.includes("sb_session=") && c.includes("Secure")), cookies.join("; "));
+  // Browsers won't let an HTTP page replace a Secure cookie of the same name,
+  // so signing in on one address must not use the other address's cookie names.
+  const names = (list) => list.map((c) => c.split("=")[0]);
+  assert.ok(cookies.every((c) => c.includes("Secure")), cookies.join("; "));
+  const plain = await fetch(`http://127.0.0.1:${httpPort}/api/login`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: "secret" }),
+  });
+  const plainCookies = plain.headers.getSetCookie();
+  assert.deepEqual(names(plainCookies), ["sb_session", "sb_profile"]);
+  assert.equal(cookies.length, 2);
+  assert.ok(names(cookies).every((name) => !names(plainCookies).includes(name)), names(cookies).join());
+
+  const home = (cookie) => tlsGet(`${httpsOrigin}/`, { headers: { Cookie: cookie }, ca: pair.cert });
+  assert.equal((await home(cookies[0].split(";")[0])).status, 200, "the HTTPS session signs in");
+  assert.equal((await home("other=1")).status, 302);
+
+  const logout = await tlsGet(`${httpsOrigin}/api/logout`, { method: "POST", headers: { Origin: httpsOrigin }, ca: pair.cert });
+  assert.deepEqual(names(logout.headers["set-cookie"]), names(cookies));
 
   const badOrigin = await tlsGet(`${httpsOrigin}/api/login`, {
     method: "POST",
@@ -145,4 +162,24 @@ test("HTTP and built-in HTTPS servers share routes with secure cookies and HTTPS
     ca: pair.cert,
   });
   assert.equal(badOrigin.status, 403);
+});
+
+test("the saved certificate is replaced when a host is missing or it has expired", (t) => {
+  const userData = temp(t);
+  const load = (hosts) => loadOrCreateTlsOptions({ userData, hosts }).cert;
+  const original = load([]);
+  const hosts = ["Streambert.LAN", "192.168.1.50", "fd00::5"];
+  const updated = load(hosts);
+  assert.notEqual(updated, original);
+  const parsed = new X509Certificate(updated);
+  assert.equal(parsed.checkHost("streambert.lan"), "streambert.lan");
+  assert.equal(parsed.checkIP("192.168.1.50"), "192.168.1.50");
+  assert.equal(load(hosts), updated, "covered hosts keep the certificate");
+  assert.equal(load(["192.168.1.50"]), updated, "removing a host keeps the certificate");
+  const wildcard = load(["*.home.lan"]);
+  assert.equal(load(["*.home.lan"]), wildcard, "a wildcard host isn't replaced on every start");
+
+  mock.timers.enable({ apis: ["Date"], now: Date.now() + 11 * 365 * 86400e3 });
+  t.after(() => mock.timers.reset());
+  assert.notEqual(load(["*.home.lan"]), wildcard, "an expired certificate is replaced");
 });

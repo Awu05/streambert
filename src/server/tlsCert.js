@@ -124,6 +124,16 @@ function assertUsablePair(key, cert) {
   }
 }
 
+// Whether a saved certificate is still valid and names every wanted host.
+function coversHosts(cert, hosts) {
+  const x509 = new crypto.X509Certificate(cert);
+  if (Date.parse(x509.validTo) <= Date.now()) return false;
+  const names = (x509.subjectAltName || "").split(", ");
+  return hosts.every((host) => net.isIP(host)
+    ? Boolean(x509.checkIP(host))
+    : names.includes(`DNS:${host.toLowerCase()}`));
+}
+
 function loadOrCreateTlsOptions({ userData, certFile = "", keyFile = "", hosts = [] }) {
   if (certFile || keyFile) {
     if (!certFile || !keyFile) {
@@ -144,7 +154,7 @@ function loadOrCreateTlsOptions({ userData, certFile = "", keyFile = "", hosts =
   try {
     const cert = fs.readFileSync(certPath, "utf8");
     const key = fs.readFileSync(keyPath, "utf8");
-    return assertUsablePair(key, cert);
+    if (coversHosts(cert, hosts)) return assertUsablePair(key, cert);
   } catch {}
   const pair = createSelfSignedPair(hosts);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });

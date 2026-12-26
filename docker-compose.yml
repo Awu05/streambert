@@ -23,5 +23,6 @@ services:
       - ./downloads:/config/Downloads
     ports:
       - "${STREAMBERT_WEB_PORT:-8080}:8080"
-      - "${STREAMBERT_HTTPS_PORT:-8443}:${STREAMBERT_HTTPS_PORT:-8443}"
+      # With HTTPS off this is a random unused port on localhost, so it can't clash
+      - "${STREAMBERT_HTTPS_PORT:-127.0.0.1:}:${STREAMBERT_HTTPS_PORT:-8443}"
     restart: unless-stopped

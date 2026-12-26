@@ -149,9 +149,15 @@ async function startHttpServer({
         if (file && await serveFile(res, file, { "Cache-Control": "public, max-age=86400" })) return;
         return json(res, 404, { error: "Not found" });
       }
-      const cookie = (name, value, age) => `${name}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${age}` +
+      // Browsers share cookies between ports but won't let an HTTP page replace
+      // a Secure one, so built-in HTTPS uses its own names. Otherwise signing
+      // in there would block signing in on the HTTP address.
+      const cookieName = (name) => req.socket.encrypted ? `${name}_tls` : name;
+      const readCookie = (name) =>
+        new RegExp(`(?:^|;\\s*)${cookieName(name)}=([^;]+)`).exec(req.headers.cookie || "")?.[1];
+      const cookie = (name, value, age) => `${cookieName(name)}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${age}` +
         (origin.startsWith("https:") ? "; Secure" : "");
-      const session = /(?:^|;\s*)sb_session=([^;]+)/.exec(req.headers.cookie || "")?.[1];
+      const session = readCookie("sb_session");
       if (post && pathname === "/api/login") {
         const { password } = await readJson(req);
         if (!await auth.checkPassword(password)) {
@@ -170,7 +176,7 @@ async function startHttpServer({
         return;
       }
       const signedIn = auth.verifySession(session);
-      const token = signedIn && auth.verifyProfile(/(?:^|;\s*)sb_profile=([^;]+)/.exec(req.headers.cookie || "")?.[1], session);
+      const token = signedIn && auth.verifyProfile(readCookie("sb_profile"), session);
       const expected = req.headers["x-streambert-profile"] ?? (pathname === "/api/events" ? url.searchParams.get("profile") : null);
       const currentProfile = () => {
         if (!token || !auth.verifySession(session) || (expected && expected !== token.profileId)) return null;
