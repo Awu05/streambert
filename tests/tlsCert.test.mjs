@@ -164,7 +164,7 @@ test("HTTP and built-in HTTPS servers share routes with secure cookies and HTTPS
   assert.equal(badOrigin.status, 403);
 });
 
-test("the saved certificate is replaced when a host is missing or it has expired", (t) => {
+test("the saved certificate is replaced when a host is missing or it is about to expire", (t) => {
   const userData = temp(t);
   const load = (hosts) => loadOrCreateTlsOptions({ userData, hosts }).cert;
   const original = load([]);
@@ -179,7 +179,14 @@ test("the saved certificate is replaced when a host is missing or it has expired
   const wildcard = load(["*.home.lan"]);
   assert.equal(load(["*.home.lan"]), wildcard, "a wildcard host isn't replaced on every start");
 
-  mock.timers.enable({ apis: ["Date"], now: Date.now() + 11 * 365 * 86400e3 });
+  // Apple devices reject certificates valid for more than 825 days
+  const { validFrom, validTo } = new X509Certificate(wildcard);
+  const day = 86400e3;
+  assert.ok(Date.parse(validTo) - Date.parse(validFrom) <= 825 * day);
+
   t.after(() => mock.timers.reset());
-  assert.notEqual(load(["*.home.lan"]), wildcard, "an expired certificate is replaced");
+  mock.timers.enable({ apis: ["Date"], now: Date.parse(validTo) - 31 * day });
+  assert.equal(load(["*.home.lan"]), wildcard, "kept until its last month");
+  mock.timers.setTime(Date.parse(validTo) - 29 * day);
+  assert.notEqual(load(["*.home.lan"]), wildcard, "replaced before it expires");
 });

@@ -4,6 +4,12 @@ const path = require("node:path");
 const tls = require("node:tls");
 const crypto = require("node:crypto");
 
+const DAY_MS = 86400e3;
+// Apple devices reject certificates valid for more than 825 days.
+const VALID_DAYS = 820;
+// Replaced at startup from this long before it expires.
+const RENEW_DAYS = 30;
+
 function lengthBytes(len) {
   if (len < 0x80) return Buffer.from([len]);
   const bytes = [];
@@ -102,7 +108,7 @@ function createSelfSignedPair(hosts = [], commonName = "Streambert") {
     positiveInt(crypto.randomBytes(16)),
     algId,
     name,
-    seq(utcTime(new Date(now - 86400e3)), utcTime(new Date(now + 10 * 365 * 86400e3))),
+    seq(utcTime(new Date(now - DAY_MS)), utcTime(new Date(now + VALID_DAYS * DAY_MS))),
     name,
     publicKey.export({ type: "spki", format: "der" }),
     tlv(0xa3, seq(...extensions)),
@@ -124,10 +130,10 @@ function assertUsablePair(key, cert) {
   }
 }
 
-// Whether a saved certificate is still valid and names every wanted host.
-function coversHosts(cert, hosts) {
+// Whether a saved certificate names every wanted host and won't expire soon.
+function isReusable(cert, hosts) {
   const x509 = new crypto.X509Certificate(cert);
-  if (Date.parse(x509.validTo) <= Date.now()) return false;
+  if (Date.parse(x509.validTo) - Date.now() < RENEW_DAYS * DAY_MS) return false;
   const names = (x509.subjectAltName || "").split(", ");
   return hosts.every((host) => net.isIP(host)
     ? Boolean(x509.checkIP(host))
@@ -154,7 +160,7 @@ function loadOrCreateTlsOptions({ userData, certFile = "", keyFile = "", hosts =
   try {
     const cert = fs.readFileSync(certPath, "utf8");
     const key = fs.readFileSync(keyPath, "utf8");
-    if (coversHosts(cert, hosts)) return assertUsablePair(key, cert);
+    if (isReusable(cert, hosts)) return assertUsablePair(key, cert);
   } catch {}
   const pair = createSelfSignedPair(hosts);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
