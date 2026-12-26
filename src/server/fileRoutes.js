@@ -4,6 +4,7 @@ const { spawn } = require("node:child_process");
 const { pipeline } = require("node:stream/promises");
 const { json } = require("./httpServer");
 const { canAccess } = require("./downloadAccess");
+const { createFfmpegResponder, carStart, carHeight } = require("./carRoutes");
 
 const TYPES = {
   ".mp4": "video/mp4", ".m4v": "video/mp4", ".mkv": "video/x-matroska",
@@ -64,8 +65,9 @@ function remuxToMp4(file) {
 
 function createFileHandler({
   getDownloads, isPathAllowed, auth, getProfile = () => null,
-  convert = remuxToMp4, detect = isMpegTs, now = Date.now,
+  convert = remuxToMp4, detect = isMpegTs, now = Date.now, carResponder,
 }) {
+  const respondCar = carResponder || createFfmpegResponder();
   const preparing = new Map();
   const serving = new Map();
   const recentlyPlayed = new Map();
@@ -110,7 +112,47 @@ function createFileHandler({
       const id = encodeURIComponent(action[2]);
       json(res, 200, {
         src: signed(`/api/files/download/${id}`, active),
+        carSrc: signed(`/api/files/car/${id}`, active),
         subtitles: (download.subtitlePaths || []).map((_subtitle, index) => signed(`/api/files/subtitle/${id}/${index}`, active)),
+      });
+      return true;
+    }
+
+    const car = /^\/api\/files\/car\/([\w-]+)$/.exec(url.pathname);
+    if (car) {
+      if (req.method !== "GET") {
+        res.writeHead(405).end();
+        return true;
+      }
+      const download = getDownloads().find((item) => String(item.id) === car[1]);
+      const signer = getProfile(url.searchParams.get("profile"));
+      const validLink = !signedIn && signer && canAccess(download, signer) &&
+        auth.verifyUrl(scope(url.pathname, signer), url.searchParams.get("exp"), url.searchParams.get("sig"), { profile: true });
+      if (!canAccess(download, profile) && !validLink) return false;
+      const file = download?.filePath;
+      if (!file) {
+        res.writeHead(404).end();
+        return true;
+      }
+      if (!isPathAllowed(file)) {
+        res.writeHead(403).end();
+        return true;
+      }
+      const stat = await fs.promises.stat(file).catch(() => null);
+      if (!stat?.isFile()) {
+        res.writeHead(404).end();
+        return true;
+      }
+      if (signedIn && !canAccess(download, currentProfile())) {
+        res.writeHead(404).end();
+        return true;
+      }
+      recentlyPlayed.set(file, now() + 90000);
+      respondCar(req, res, {
+        input: file,
+        start: carStart(url.searchParams.get("start")),
+        height: carHeight(url.searchParams.get("height")),
+        hls: false,
       });
       return true;
     }

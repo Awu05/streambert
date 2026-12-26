@@ -10,6 +10,7 @@ const { createSourceTester } = require("./sourceTest");
 const { createResolver } = require("./resolver");
 const { createStreamRegistry, createStreamHandler, streamLink } = require("./streams");
 const { createPlayHandler } = require("./playRoutes");
+const { createCarHandler, createFfmpegResponder } = require("./carRoutes");
 const { createFileHandler } = require("./fileRoutes");
 const { createProfiles, MAIN_ID } = require("./profiles");
 const { createProfileHandler } = require("./profileRoutes");
@@ -251,8 +252,14 @@ function createServerRuntime({ config, userData, root, hub, openPage, bootstrap,
         resolver, streams, auth, registry, hub, hiAnimeUserAgent, tester,
         getSources: () => loadSources(store.getValue(HOUSEHOLD_ID, "playerSources")),
       });
-      handleFile = createFileHandler({ getDownloads, isPathAllowed: isDownloadPath, auth, getProfile: profiles.get });
+      const carResponder = createFfmpegResponder();
+      handleFile = createFileHandler({ getDownloads, isPathAllowed: isDownloadPath, auth, getProfile: profiles.get, carResponder });
       const handleStream = createStreamHandler({ streams, auth, authorizeUrl: authorizePublicUrl });
+      const handleCar = createCarHandler({
+        streams, auth,
+        streamOrigin: () => `http://${loopback}:${server.address().port}`,
+        responder: carResponder,
+      });
       server = await startHttpServer({
         port: config.port, host: config.host,
         staticDir: path.join(root, "dist-web"),
@@ -265,8 +272,8 @@ function createServerRuntime({ config, userData, root, hub, openPage, bootstrap,
         },
         bootstrap: () => ({ ...bootstrap(), downloadDir: config.downloadDir, downloaderDir }),
         // Streams and downloads accept signed links, so they're handled before sign-in.
-        handleStream: async (req, res, context) => await handleStream(req, res, context) ||
-          await handleFile(req, res, context),
+        handleStream: async (req, res, context) => await handleCar(req, res, context) ||
+          await handleStream(req, res, context) || await handleFile(req, res, context),
         handleApi: handlePlay,
       });
       stopCleanup = startCleanup({

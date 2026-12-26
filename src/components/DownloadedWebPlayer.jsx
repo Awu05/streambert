@@ -42,7 +42,8 @@ export default function DownloadedWebPlayer({ download, progressKey, onClose, sa
       // with subtitles on: these, if none are in the preferred language.
       default: index === 0,
     })).filter((track) => track.src);
-    return createPortal(<WebPlayer title={download.name} src={state.links.src} kind="mp4" startAt={storage.get("dlTime_" + key)}
+    return createPortal(<WebPlayer title={download.name} src={state.links.src} carSrc={state.links.carSrc}
+      kind="mp4" startAt={storage.get("dlTime_" + key)}
       skipMedia={{ tmdbId: download.tmdbId || download.mediaId, mediaType: download.mediaType,
         season: download.tmdbSeason ?? download.season, episode: download.tmdbEpisode ?? download.episode,
         // Older TV downloads only know the source numbering, which can differ from

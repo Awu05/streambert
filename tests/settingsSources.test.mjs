@@ -256,7 +256,9 @@ test("play builds the saved source address, refreshes retries, and validates dra
   assert.equal(last.url, "https://vidfast.vc/movie/550?autoPlay=true&poster=true&title=true&pip=hide&sub=en");
   assert.equal(last.cleanUa, true);
   const episode = { sourceId: "vidfast", mediaType: "tv", id: 1396, season: 1, episode: 2 };
-  assert.match((await post("/api/play/resolve", episode)).body.src, /^\/s\/2\.m3u8\?/);
+  const episodeReply = await post("/api/play/resolve", episode);
+  assert.match(episodeReply.body.src, /^\/s\/2\.m3u8\?/);
+  assert.match(episodeReply.body.carSrc, /^\/s\/a{32}\/car\.mp4\?/);
   assert.match((await post("/api/play/resolve", { ...episode, refresh: "true" })).body.src, /^\/s\/2\.m3u8\?/);
   assert.match((await post("/api/play/resolve", { ...episode, refresh: true })).body.src, /^\/s\/3\.m3u8\?/);
   assert.match((await post("/api/play/resolve", episode)).body.src, /^\/s\/3\.m3u8\?/);
