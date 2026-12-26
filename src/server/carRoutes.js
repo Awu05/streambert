@@ -66,6 +66,7 @@ function parseFfmpegDuration(text) {
 function createFfmpegResponder({
   spawnProcess = spawn, ffmpegPath = "ffmpeg", activeLimit = MAX_CAR_STREAMS,
   startupTimeoutMs = DURATION_TIMEOUT_MS, stallTimeoutMs = STALL_TIMEOUT_MS, killGraceMs = KILL_GRACE_MS,
+  maxPendingBytes = MAX_PENDING_OUTPUT,
 } = {}) {
   const active = new Set();
 
@@ -211,7 +212,7 @@ function createFfmpegResponder({
       if (!headersSent) {
         pending.push(chunk);
         pendingBytes += chunk.length;
-        if (pendingBytes > MAX_PENDING_OUTPUT) {
+        if (pendingBytes > maxPendingBytes) {
           stop("The stream produced too much data before starting");
           return;
         }

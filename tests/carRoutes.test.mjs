@@ -286,3 +286,14 @@ test("startup timeout and stdio stream errors are handled without crashing or wr
   assert.equal(errPair.res.writableEnded, true);
   errChildren[0].emit("close", -4058);
 });
+
+test("pre-header output cap stops runaway buffered output before headers", async () => {
+  const { responder, children } = makeResponder({ maxPendingBytes: 16 });
+  const pair = fakePair();
+  responder(pair.req, pair.res, { input: "http://127.0.0.1/a.mp4" });
+  children[0].stdout.write(Buffer.alloc(64, 1));
+  assert.equal(pair.res.statusCode, 502);
+  assert.equal(pair.res.writableEnded, true);
+  assert.ok(children[0].killed);
+  children[0].emit("close", 1);
+});

@@ -490,3 +490,37 @@ test("fetch read-ahead throttle has a maximum wait time even under queue pressur
   assert.ok(reads >= 2, "reader.read resumed after max throttle window");
   assert.equal(appendedBytes, sample.length, "stream kept reading despite fetchPaused stuck true");
 });
+
+test("canvas redraws the last frame when resized or fullscreened while paused", async () => {
+  setupGlobals();
+  const drawn = [];
+  const canvasObj = {
+    width: 0, height: 0, clientWidth: 640, clientHeight: 360,
+    getBoundingClientRect: () => ({ width: canvasObj.clientWidth, height: canvasObj.clientHeight }),
+    getContext: () => ({ fillStyle: "", fillRect() {}, drawImage: (f) => drawn.push(f) }),
+  };
+  const player = createPlayer(canvasObj, {});
+  await player.load({ url: "/s/test/car.mp4", start: 0, autoplay: true });
+  await settle();
+  const ctx = FakeAudioContext.instances[0];
+  ctx.currentTime = 0.6;
+  for (let i = 0; i < 5 && !drawn.length; i += 1) runFrame();
+  assert.ok(drawn.length > 0, "a frame was drawn before pause");
+  player.pause();
+  const before = drawn.length;
+  canvasObj.clientWidth = 800;
+  canvasObj.clientHeight = 450;
+  player._onViewportChange();
+  assert.equal(canvasObj.width, 800);
+  assert.equal(drawn.length, before + 1, "last frame redrawn after resize while paused");
+});
+
+test("MP4Box onError reports the message argument, not just the module name", async () => {
+  setupGlobals();
+  const errors = [];
+  const player = createPlayer(canvas(), { onError: (error) => errors.push(error) });
+  await player.load({ url: "/s/test/car.mp4", start: 0, autoplay: true });
+  player.mp4.onError("ISOFile", "Invalid trun atom");
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].message, "Invalid trun atom");
+});

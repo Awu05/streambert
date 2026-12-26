@@ -298,17 +298,29 @@ test("changing quality in car mode reloads the car stream at that height from th
   });
 });
 
-test("toggling car mode keeps pause state in both directions and reports progress on pause", async () => {
+test("car mode reports progress on pause", async () => {
   installFakes();
+  saveCarPlayback(true);
   const progress = [];
+  const { container } = renderPlayer({ onProgress: (p) => progress.push(p) });
+  const video = container.querySelector("video");
+  await waitFor(() => assert.equal(video.paused, false));
+  progress.length = 0;
+  fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+  await waitFor(() => assert.equal(progress.length, 1));
+  assert.equal(typeof progress[0].currentTime, "number");
+  assert.equal(video.paused, true);
+});
+
+test("toggling car mode keeps pause state in both directions", async () => {
+  installFakes();
   const playSpy = window.HTMLMediaElement.prototype.play;
   let nativePlays = 0;
   window.HTMLMediaElement.prototype.play = function play() { nativePlays += 1; return playSpy.call(this); };
   try {
     // Start native and paused, then toggle car mode on: stays paused.
-    const { container } = renderPlayer({ carSrc: carSource, startAt: 0, onProgress: (p) => progress.push(p) });
+    const { container } = renderPlayer({ carSrc: carSource, startAt: 0 });
     const video = container.querySelector("video");
-    // Native video is paused by default in jsdom; capture pause via toggleCarPlayback.
     fireEvent.click(screen.getByRole("button", { name: "Options" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /Play while driving/ }));
     await waitFor(() => assert.equal(FakeVideoDecoder.instances.length, 1));
