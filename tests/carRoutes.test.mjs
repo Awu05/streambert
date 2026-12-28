@@ -5,6 +5,10 @@ import http from "node:http";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { once } from "node:events";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const require = createRequire(import.meta.url);
 const { createCarHandler, createFfmpegResponder, carFfmpegArgs, carHeight, carStart, parseFfmpegDuration } = require("../src/server/carRoutes");
@@ -89,6 +93,48 @@ test("car stream clamps start and height and builds the transcode command", () =
   assert.ok(args.join(" ").includes("scale=-2:'min(480,ih)',format=yuv420p"));
   assert.ok(!args.includes("-level"), "does not force an H.264 level onto high-fps streams");
   assert.deepEqual(args.slice(-3), ["-f", "mp4", "pipe:1"]);
+});
+
+const noFfmpeg = spawnSync("ffmpeg", ["-version"]).error ? "ffmpeg is not installed" : false;
+
+test("ffmpeg keeps mono at full level and follows a stream that turns stereo", { skip: noFfmpeg }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "streambert-car-"));
+  const ffmpeg = (args) => {
+    const result = spawnSync("ffmpeg", ["-v", "error", "-y", ...args], { maxBuffer: 1 << 26 });
+    assert.equal(result.status, 0, String(result.stderr));
+    return result.stdout;
+  };
+  const levels = (samples, from, to) => [0, 1].map((channel) => {
+    let sum = 0;
+    for (let frame = from * 48000; frame < to * 48000; frame += 1) sum += samples[frame * 2 + channel] ** 2;
+    return 10 * Math.log10(sum / ((to - from) * 48000) + 1e-12);
+  });
+  const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 0.7, `${actual} dB, not ${expected} dB`);
+  try {
+    // A tone at -9 dB: mono for 3 s, then on the left speaker only.
+    const parts = ["mono|c0=c0", "stereo|c0=c0|c1=0*c0"].map((pan, index) => ffmpeg([
+      "-f", "lavfi", "-i", "color=s=64x64:r=10:d=3",
+      "-f", "lavfi", "-i", `sine=440:r=48000:d=3,volume=4,pan=${pan}`,
+      "-c:v", "libx264", "-c:a", "aac", "-output_ts_offset", String(index * 3), "-f", "mpegts", "pipe:1",
+    ]));
+    const input = join(dir, "in.ts");
+    const output = join(dir, "out.mp4");
+    writeFileSync(input, Buffer.concat(parts));
+    writeFileSync(output, ffmpeg(carFfmpegArgs({ input })));
+    const wav = ffmpeg(["-i", output, "-map", "0:a", "-c:a", "pcm_f32le", "-bitexact", "-f", "wav", "pipe:1"]);
+    assert.equal(wav.readUInt16LE(22), 2, "stereo from the start");
+    const data = wav.subarray(wav.indexOf("data") + 8);
+    const samples = new Float32Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.length - data.length % 8));
+
+    const mono = levels(samples, 1, 2);
+    near(mono[0], -9.1);
+    near(mono[1], -9.1);
+    const [left, right] = levels(samples, 4, 5);
+    near(left, -9.1);
+    assert.ok(right < -50, `the right speaker is silent, not ${right} dB`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("car stream requires a valid signature and an existing stream", async () => {

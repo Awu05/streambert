@@ -1,4 +1,9 @@
 {
+  "player": {
+    "on": "An",
+    "off": "Aus",
+    "carVolumeBoost": "Lautstärke verstärken"
+  },
   "common": {
     "close": "",
     "save": "",

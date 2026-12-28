@@ -11,7 +11,7 @@ import {
 import { createPlaybackStats } from "../web/playbackStats";
 import { startCanvasMirror } from "../web/canvasMirror";
 import { installCarMediaFacade } from "../web/carMediaFacade";
-import { isCarPlaybackOn, saveCarPlayback } from "../web/carPlayback";
+import { isCarPlaybackOn, isCarVolumeBoostOn, saveCarPlayback, saveCarVolumeBoost } from "../web/carPlayback";
 import { activeCueText, parseVttCues } from "../web/vttCues";
 import PlaybackStatsOverlay from "./PlaybackStatsOverlay";
 import { mapPlayerKey } from "../web/playerKeys";
@@ -183,6 +183,7 @@ function Player({
   const carReloadPaused = useRef(null);
   const carStreamKeyRef = useRef(null);
   const carPositionRef = useRef(0);
+  const carPlayerRef = useRef(null);
   const carCuesRef = useRef([]);
   const carCaptionRef = useRef("");
   const carTimeRef = useRef(0);
@@ -228,6 +229,8 @@ function Player({
   );
   const [dashTracks, setDashTracks] = useState(EMPTY_TRACKS);
   const [carPlayback, setCarPlayback] = useState(isCarPlaybackOn);
+  const [carBoost, setCarBoost] = useState(isCarVolumeBoostOn);
+  const carBoostRef = useRef(carBoost);
   const [carCaption, setCarCaption] = useState("");
   const [carError, setCarError] = useState(null);
   const [carLoading, setCarLoading] = useState(false);
@@ -612,6 +615,8 @@ function Player({
           },
         },
       });
+      carPlayerRef.current = player;
+      player.setBoost(carBoostRef.current);
       player.setVolume(facade.state.volume);
       player.setMuted(facade.state.muted);
       const hadPendingSeek = pendingSeek !== null;
@@ -644,6 +649,7 @@ function Player({
       reportOwn?.({ currentTime: facade.state.currentTime, duration: facade.state.duration });
       const activePlayer = player;
       player = null;
+      carPlayerRef.current = null;
       activePlayer?.destroy();
       facade.restore();
     };
@@ -1029,6 +1035,13 @@ function Player({
   function toggleCarPlayback() {
     setCarModeEnabled(!carPlayback);
   }
+  function toggleCarBoost() {
+    const next = !carBoost;
+    carBoostRef.current = next;
+    carPlayerRef.current?.setBoost(next);
+    setCarBoost(next);
+    saveCarVolumeBoost(next);
+  }
   function retryCarPlayback() {
     const video = videoRef.current;
     if (video && Number.isFinite(video.currentTime)) resumeFromToggle.current = video.currentTime;
@@ -1201,7 +1214,11 @@ function Player({
     id: "car-playback", label: t("player.carPlayback"),
     value: t(carPlayback ? "player.on" : "player.off"),
     onSelect: toggleCarPlayback,
-  }, {
+  }, ...(carActive ? [{
+    id: "car-volume-boost", label: t("player.carVolumeBoost"),
+    value: t(carBoost ? "player.on" : "player.off"),
+    onSelect: toggleCarBoost,
+  }] : []), {
     id: "playback-stats", label: t("player.playbackStats"),
     value: t(showStats ? "player.on" : "player.off"),
     onSelect: () => setShowStats((value) => !value),

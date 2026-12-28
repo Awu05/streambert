@@ -75,6 +75,22 @@ class FakeChunk {
 }
 
 const sources = [];
+function audioNode(props = {}) {
+  return {
+    outputs: new Set(), ...props,
+    connect(target) { this.outputs.add(target); },
+    disconnect() { this.outputs.clear(); },
+  };
+}
+// Every node the sound passes through, in order; fails if the path splits.
+function soundPath(source) {
+  const path = [];
+  for (let node = source; node.outputs; [node] = node.outputs) {
+    assert.equal(node.outputs.size, 1);
+    path.push(node);
+  }
+  return path.slice(1);
+}
 class FakeAudioContext {
   static instances = [];
   constructor() {
@@ -87,14 +103,18 @@ class FakeAudioContext {
   async resume() { this.state = "running"; }
   async suspend() { this.state = "suspended"; }
   async close() { this.state = "closed"; }
-  createGain() { return { gain: { value: 1 }, connect() {} }; }
+  createGain() { return audioNode({ gain: { value: 1 } }); }
+  createDynamicsCompressor() {
+    const [threshold, knee, ratio, attack, release] = [-24, 30, 12, 0.003, 0.25].map((value) => ({ value }));
+    return audioNode({ threshold, knee, ratio, attack, release });
+  }
   createBuffer(channels, length, sampleRate) {
     return { numberOfChannels: channels, length, sampleRate, copyToChannel() {} };
   }
   createBufferSource() {
     const source = {
-      buffer: null, startAt: null, stopped: false,
-      connect() {}, addEventListener() {}, stop() { this.stopped = true; },
+      ...audioNode(), buffer: null, startAt: null, stopped: false,
+      addEventListener() {}, stop() { this.stopped = true; },
       start(when) { this.startAt = when; this.started = true; },
     };
     sources.push(source);
@@ -228,6 +248,44 @@ test("CarPlayer demuxes fMP4, decodes with WebCodecs, draws and reports progress
   assert.equal(events.ended, 1);
   assert.equal(events.state.at(-1), true);
   assert.equal(events.errors.length, 0);
+});
+
+test("volume boost puts a compressor before the volume, and turning it off removes it", async () => {
+  setupGlobals();
+  const player = createPlayer(canvas());
+  player.setVolume(0.5);
+  await player.load({ url: "/car.mp4", start: 0, duration: 0, autoplay: true });
+  await settle();
+  const levels = () => soundPath(sources[0]).map((node) => node.gain?.value ?? "compressor");
+  assert.deepEqual(levels(), [1, 0.5]);
+
+  player.setBoost(true);
+  assert.deepEqual(levels(), [2, "compressor", 0.5]);
+  const compressor = soundPath(sources[0])[1];
+  assert.equal(compressor.threshold.value, -20);
+  assert.equal(compressor.ratio.value, 6);
+  player.setVolume(0.25);
+  assert.deepEqual(levels(), [2, "compressor", 0.25]);
+  await player.setMuted(true);
+  assert.deepEqual(levels(), [2, "compressor", 0]);
+  await player.setMuted(false);
+
+  player.setBoost(false);
+  assert.deepEqual(levels(), [1, 0.25]);
+});
+
+test("volume boost chosen before loading applies from the first sound and survives a seek", async () => {
+  setupGlobals();
+  const player = createPlayer(canvas());
+  player.setBoost(true);
+  await player.load({ url: "/car.mp4", start: 0, duration: 0, autoplay: true });
+  await settle();
+  assert.equal(soundPath(sources[0]).length, 3);
+  const before = sources.length;
+  await player.seek(0.5);
+  await settle();
+  assert.ok(sources.length > before);
+  assert.equal(soundPath(sources.at(-1)).length, 3);
 });
 
 test("CarPlayer replays from the beginning when started at the end", async () => {

@@ -166,6 +166,7 @@ Options → **Play while driving** plays web streams and downloads through the c
 
 - **Needs HTTPS or `localhost`.** Browsers only expose WebCodecs (`VideoDecoder`) in secure contexts. Opening `http://<server-ip>:8080` from a PC browser or Tesla browser is **not** a secure context, so Play while driving cannot start — normal playback still works. `http://localhost:8080` works only on the server machine itself.
 - **Turn on built-in HTTPS** for LAN access from other devices or a Tesla: set `STREAMBERT_HTTPS_PORT=8443` in `.env`, then `docker compose up -d`. Open `https://<server-ip>:8443` and accept the self-signed certificate warning once (or configure `STREAMBERT_TLS_CERT`/`STREAMBERT_TLS_KEY`, or put any HTTPS reverse proxy such as Tailscale Serve, Caddy, or Cloudflare Tunnel in front and use its `https://` URL).
+- **Too quiet?** While it is on, Options → **Volume boost** makes quiet sound louder and keeps loud scenes from distorting. It is off by default and remembered per browser.
 - **Desktop/server installs outside Docker** need `ffmpeg` installed and on `PATH` for Play while driving (the Docker image includes it).
 
 Profiles, playback on phones and TVs, Raspberry Pi notes and building the image yourself are covered in the [Docker guide](docker/README.md).
