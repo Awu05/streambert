@@ -1,4 +1,9 @@
 {
+  "player": {
+    "on": "Activado",
+    "off": "Desactivado",
+    "carVolumeBoost": "Aumentar volumen"
+  },
   "common": {
     "close": "",
     "save": "",

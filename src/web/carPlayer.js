@@ -20,6 +20,11 @@ const FIT_INTERVAL_MS = 500;
 const TIME_EVENT_MS = 200;
 // Longer than the server may take to answer: 10 s for playlists, 15 s for ffmpeg.
 const START_TIMEOUT_MS = 30000;
+// Lifts quiet sound by about 14 dB, counting the make-up gain browsers add to a
+// DynamicsCompressorNode. Loud sound stays below clipping, except for clicks
+// shorter than the attack time.
+const BOOST_GAIN = 2;
+const BOOST_COMPRESSOR = { threshold: -20, knee: 10, ratio: 6, attack: 0.003, release: 0.25 };
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -59,8 +64,11 @@ export class CarPlayer {
     this.destroyed = false;
     this.audioCtx = null;
     this.gain = null;
+    this.input = null;
+    this.compressor = null;
     this.sources = new Set();
     this.volume = 1;
+    this.boost = false;
     this.muted = false;
     this.url = "";
     this.base = 0;
@@ -157,6 +165,11 @@ export class CarPlayer {
       this.gain = this.audioCtx.createGain();
       this.gain.connect(this.audioCtx.destination);
       this.gain.gain.value = this.muted ? 0 : this.volume;
+      this.input = this.audioCtx.createGain();
+      this.compressor = this.audioCtx.createDynamicsCompressor();
+      for (const [name, value] of Object.entries(BOOST_COMPRESSOR)) this.compressor[name].value = value;
+      this.compressor.connect(this.gain);
+      this._routeInput();
     }
     if (!this.audioCtx || this.destroyed || gen !== this.generation) return;
     if (autoplay) {
@@ -251,6 +264,8 @@ export class CarPlayer {
     const ctx = this.audioCtx;
     this.audioCtx = null;
     this.gain = null;
+    this.input = null;
+    this.compressor = null;
     if (ctx) {
       try { void ctx.close()?.catch?.(() => {}); } catch {}
     }
@@ -339,6 +354,19 @@ export class CarPlayer {
     if (this.destroyed) return;
     this.volume = Math.max(0, Math.min(1, Number(value) || 0));
     if (this.gain) this.gain.gain.value = this.muted ? 0 : this.volume;
+  }
+
+  setBoost(on) {
+    if (this.destroyed || this.boost === !!on) return;
+    this.boost = !!on;
+    if (this.input) this._routeInput();
+  }
+
+  // The volume comes after the boost, so the slider still sets the loudness.
+  _routeInput() {
+    this.input.disconnect();
+    this.input.gain.value = this.boost ? BOOST_GAIN : 1;
+    this.input.connect(this.boost ? this.compressor : this.gain);
   }
 
   async setMuted(value) {
@@ -666,7 +694,7 @@ export class CarPlayer {
 
   _scheduleAudio(data) {
     try {
-      if (this.audioBlocked || !this.audioCtx || !this.gain) return;
+      if (this.audioBlocked || !this.audioCtx || !this.input) return;
       const frames = data.numberOfFrames;
       const channels = data.numberOfChannels;
       const buffer = this.audioCtx.createBuffer(channels, frames, data.sampleRate);
@@ -683,7 +711,7 @@ export class CarPlayer {
       if (when >= this.audioCtx.currentTime - 0.05) {
         const source = this.audioCtx.createBufferSource();
         source.buffer = buffer;
-        source.connect(this.gain);
+        source.connect(this.input);
         this.sources.add(source);
         source.addEventListener?.("ended", () => this.sources.delete(source), { once: true });
         source.start(Math.max(when, this.audioCtx.currentTime));

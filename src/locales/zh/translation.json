@@ -1,4 +1,9 @@
 {
+  "player": {
+    "on": "开",
+    "off": "关",
+    "carVolumeBoost": "音量增强"
+  },
   "common": {
     "close": "",
     "save": "",

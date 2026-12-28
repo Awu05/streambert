@@ -32,6 +32,13 @@ function carHeight(value) {
 // resolution and frame rate.
 // With `cut` ({ offset }), the input already starts `offset` seconds in, and the
 // rest up to `start` is decoded and dropped: ffmpeg can't seek in fMP4 segments.
+// Always stereo, with mono copied to both speakers: "-ac 2" plays it 3 dB too
+// quiet. val(1) is the last channel there is, so for mono it is val(0). The
+// output stays stereo when a stream changes between mono and stereo.
+const AUDIO_FILTER = [
+  "aformat=channel_layouts=mono|stereo", "aeval=val(0)|val(1)", "aformat=channel_layouts=stereo",
+].join(",");
+
 function carFfmpegArgs({ input, start = 0, height = DEFAULT_HEIGHT, hls = false, cut = null }) {
   const args = ["-nostdin", "-hide_banner", "-rw_timeout", "20000000"];
   if (hls) {
@@ -48,7 +55,8 @@ function carFfmpegArgs({ input, start = 0, height = DEFAULT_HEIGHT, hls = false,
     "-vf", `scale=-2:'min(${height},ih)',format=yuv420p`,
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
     "-profile:v", "high", "-g", "60", "-keyint_min", "30",
-    "-c:a", "aac", "-ac", "2", "-b:a", "160k", "-ar", "48000",
+    "-af", AUDIO_FILTER,
+    "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
     "-avoid_negative_ts", "make_zero",
     "-max_muxing_queue_size", "1024",
     "-movflags", "frag_keyframe+empty_moov+default_base_moof",

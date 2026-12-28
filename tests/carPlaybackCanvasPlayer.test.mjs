@@ -10,7 +10,7 @@ const { createElement: h, useState: useReactState } = await import("react");
 const { render, screen, fireEvent, cleanup, waitFor } = await import("@testing-library/react");
 await import("../src/i18n.js");
 const { default: WebPlayer } = await import("../src/components/WebPlayer.jsx");
-const { isCarPlaybackOn, saveCarPlayback } = await import("../src/web/carPlayback.js");
+const { isCarPlaybackOn, isCarVolumeBoostOn, saveCarPlayback, saveCarVolumeBoost } = await import("../src/web/carPlayback.js");
 
 const sample = readFileSync(fileURLToPath(new URL("./fixtures/car-sample.mp4", import.meta.url)));
 const HINT = "For passengers only. Keeps the picture visible in a moving Tesla.";
@@ -50,23 +50,43 @@ class FakeAudioDecoder {
   close() { this.state = "closed"; }
 }
 class FakeChunk { constructor(init) { Object.assign(this, init); } }
+function audioNode(props = {}) {
+  return {
+    outputs: new Set(), ...props,
+    connect(target) { this.outputs.add(target); },
+    disconnect() { this.outputs.clear(); },
+  };
+}
 class FakeAudioContext {
   static instances = [];
   constructor() {
     this.state = "suspended";
     this.currentTime = 0;
     this.destination = {};
+    this.sources = [];
+    this.compressor = null;
     FakeAudioContext.instances.push(this);
   }
   async resume() { this.state = "running"; }
   async suspend() { this.state = "suspended"; }
   async close() { this.state = "closed"; }
-  createGain() { return { gain: { value: 1 }, connect() {} }; }
+  createGain() { return audioNode({ gain: { value: 1 } }); }
+  createDynamicsCompressor() {
+    const [threshold, knee, ratio, attack, release] = [-24, 30, 12, 0.003, 0.25].map((value) => ({ value }));
+    this.compressor = audioNode({ threshold, knee, ratio, attack, release });
+    return this.compressor;
+  }
+  get boosted() {
+    const [input] = this.sources[0].outputs;
+    return input.outputs.has(this.compressor);
+  }
   createBuffer(channels, length, sampleRate) {
     return { numberOfChannels: channels, length, sampleRate, copyToChannel() {} };
   }
   createBufferSource() {
-    return { connect() {}, addEventListener() {}, stop() {}, start() {} };
+    const source = { ...audioNode(), addEventListener() {}, stop() {}, start() {} };
+    this.sources.push(source);
+    return source;
   }
 }
 
@@ -112,6 +132,7 @@ function installFakes() {
 afterEach(() => {
   cleanup();
   saveCarPlayback(false);
+  saveCarVolumeBoost(false);
   for (const [name, value] of Object.entries(originals)) {
     if (value === undefined) delete globalThis[name];
     else globalThis[name] = value;
@@ -198,6 +219,34 @@ test("the remembered car setting starts the canvas engine without loading <video
   assert.equal(video.getAttribute("src"), null);
   assert.ok(fetchCalls.some((url) => url.includes("car.mp4")));
   assert.ok(!fetchCalls.some((url) => url.includes("index.mp4")));
+});
+
+test("Volume boost is offered in car mode only, applies at once and is remembered", async () => {
+  installFakes();
+  renderPlayer();
+  fireEvent.click(screen.getByRole("button", { name: "Options" }));
+  assert.equal(screen.queryAllByRole("menuitem", { name: /Volume boost/ }).length, 0);
+  fireEvent.click(screen.getByRole("menuitem", { name: /Play while driving/ }));
+  await waitFor(() => assert.ok(FakeAudioContext.instances[0]?.sources.length));
+  assert.equal(FakeAudioContext.instances[0].boosted, false);
+
+  const loads = fetchCalls.length;
+  fireEvent.click(screen.getByRole("button", { name: "Options" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /Volume boost.*Off/ }));
+  assert.equal(FakeAudioContext.instances[0].boosted, true);
+  assert.equal(isCarVolumeBoostOn(), true);
+  assert.equal(fetchCalls.length, loads);
+
+  cleanup();
+  saveCarPlayback(true);
+  renderPlayer();
+  await waitFor(() => assert.ok(FakeAudioContext.instances[1]?.sources.length));
+  assert.equal(FakeAudioContext.instances[1].boosted, true);
+  fireEvent.click(screen.getByRole("button", { name: "Options" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /Volume boost.*On/ }));
+  assert.equal(FakeAudioContext.instances[1].boosted, false);
+  assert.equal(isCarVolumeBoostOn(), false);
+  assert.equal(isCarPlaybackOn(), true);
 });
 
 test("car mode shows WebVTT subtitles from the canvas clock", async () => {
